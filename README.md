@@ -89,3 +89,9 @@ Android -> LAN -> server -> indexed file
 ## License
 
 License has not been selected yet.
+
+## Multi-computer delivery
+
+The Android client can select several previously paired computers for one incoming batch. Each target is re-authenticated against its saved server ID and device ID before transfer. Every computer has its own server-defined destination folder selection, upload progress and result.
+
+The same staged file is uploaded independently to each selected target. A failed target does not prevent delivery to the others; the staged copy remains on the phone until every selected target has acknowledged the file. Retrying reuses resumable upload state and destination-scoped SHA-256 deduplication, so already completed targets are not sent the bytes again. Phone originals are never deleted.

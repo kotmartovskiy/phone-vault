@@ -1,4 +1,4 @@
-﻿# Roadmap
+# Roadmap
 
 ## Phase 0 — Foundation
 - [x] Create repository.
@@ -175,7 +175,18 @@ Current limitation: this increment uploads to the currently active paired server
 - [x] Migrate existing database rows to the legacy device destination.
 - [x] Add server allowlist, path traversal and destination-scoped deduplication tests.
 - [ ] Configure named destination folders on each actual computer and validate them against its real filesystem.
-- [ ] Add multi-select fan-out to several computers in one action, with independent results and retry state.
+- [x] Add multi-select fan-out to several computers in one action, with independent results and retry state.
 - [ ] Validate pairing and switching among at least two live servers on a physical Android device.
 
 Configuration note: each server administrator must set PHONE_VAULT_DESTINATIONS to the relative folders they explicitly want to expose. The Android app cannot browse arbitrary remote filesystem paths.
+
+### Multi-computer batch delivery — implementation increment
+- [x] Select multiple saved computers in one incoming-batch workflow.
+- [x] Re-verify server ID and paired device ID independently for every target before upload.
+- [x] Select an independent allowlisted destination folder for every target.
+- [x] Track per-target progress and partial/failure results.
+- [x] Retain staged files until every selected target has completed; retry completed targets via destination-scoped deduplication.
+- [ ] Verify fan-out end-to-end against two live configured server instances.
+- [ ] Validate fan-out on a physical Android phone.
+
+Current validation boundary: Flutter unit/widget tests and emulator share-intake smoke test pass; live multi-server fan-out still needs two reachable, configured server instances. Completion state is kept in the running client session; after app restart, server-side hash/destination checks prevent re-uploading already finalized files.

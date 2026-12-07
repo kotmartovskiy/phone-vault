@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:phone_vault_client/main.dart';
 
 const shareChannel = MethodChannel('phone_vault/share_intake');
@@ -14,7 +15,47 @@ void main() {
     expect(find.text('Add clipboard contents'), findsOneWidget);
   });
 
+  testWidgets('multi-computer batch selector lists trusted servers',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'phone_vault.trusted_servers.v1': '''
+        [
+          {"server_id":"server-eng","endpoint":"http://192.168.3.236:8766",
+           "display_name":"ENG","device_id":"device-eng",
+           "trusted_at":"2026-12-08T00:00:00Z"},
+          {"server_id":"server-lenovo","endpoint":"http://192.168.3.10:8766",
+           "display_name":"Lenovo","device_id":"device-lenovo",
+           "trusted_at":"2026-12-08T00:00:00Z"}
+        ]
+      ''',
+    });
+    const secureChannel = MethodChannel('phone_vault/secure_storage');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(secureChannel, (call) async => null);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(shareChannel, (call) async {
+      if (call.method == 'takePendingItems') return <dynamic>[];
+      return null;
+    });
+
+    await tester.pumpWidget(const PhoneVaultApp());
+    await tester.pumpAndSettle();
+    expect(
+        find.text('Send incoming items to multiple computers'), findsOneWidget);
+    await tester.tap(find.text('Send incoming items to multiple computers'));
+    await tester.pumpAndSettle();
+    expect(find.text('ENG'), findsNWidgets(2));
+    expect(find.text('Lenovo'), findsOneWidget);
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(secureChannel, null);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(shareChannel, null);
+    SharedPreferences.setMockInitialValues({});
+  });
+
   testWidgets('clipboard items appear in incoming list', (tester) async {
+    SharedPreferences.setMockInitialValues({});
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(shareChannel, (call) async {
       if (call.method == 'takePendingItems') return <dynamic>[];

@@ -31,6 +31,20 @@ class _IncomingFile {
       );
 }
 
+class _FanoutTarget {
+  final TrustedServer profile;
+  final List<ServerDestination> destinations;
+  String destinationId;
+  String status;
+  double progress;
+  _FanoutTarget(
+      {required this.profile,
+      required this.destinations,
+      required this.destinationId,
+      required this.status,
+      required this.progress});
+}
+
 class PhoneVaultApp extends StatelessWidget {
   const PhoneVaultApp({super.key});
   @override
@@ -67,6 +81,11 @@ class _VaultHomeState extends State<VaultHome> {
   String? _pendingServerId;
   List<ServerDestination> _destinations = const [];
   String _selectedDestinationId = 'device';
+  final Map<String, _FanoutTarget> _fanoutTargets = {};
+  final Set<String> _fanoutLoadingIds = {};
+  final Set<String> _fanoutDone = {};
+  String _fanoutKey(String serverId, String destinationId, String path) =>
+      '$serverId::$destinationId::$path';
 
   @override
   void initState() {
@@ -82,20 +101,25 @@ class _VaultHomeState extends State<VaultHome> {
     final items = <_IncomingFile>[];
     for (final raw in payload) {
       if (raw is Map) {
-        try { items.add(_IncomingFile.fromMap(raw)); } catch (_) {}
+        try {
+          items.add(_IncomingFile.fromMap(raw));
+        } catch (_) {}
       }
     }
     if (items.isEmpty || !mounted) return;
     setState(() {
       for (final item in items) {
-        if (!_incoming.any((existing) => existing.path == item.path)) _incoming.add(item);
+        if (!_incoming.any((existing) => existing.path == item.path)) {
+          _incoming.add(item);
+        }
       }
     });
   }
 
   Future<void> _loadPendingShares() async {
     try {
-      final items = await _share.invokeMethod<List<dynamic>>('takePendingItems');
+      final items =
+          await _share.invokeMethod<List<dynamic>>('takePendingItems');
       _addIncomingItems(items);
     } on PlatformException {
       // The share bridge is Android-only.
@@ -122,14 +146,20 @@ class _VaultHomeState extends State<VaultHome> {
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     final text = data?.text;
     if (text == null || text.isEmpty) {
-      setState(() => _status = 'Clipboard does not contain text or a supported file');
+      setState(() =>
+          _status = 'Clipboard does not contain text or a supported file');
       return;
     }
     final file = File(
         '${Directory.systemTemp.path}/phone-vault-clipboard-${DateTime.now().microsecondsSinceEpoch}.txt');
     await file.writeAsString(text, flush: true);
     _addIncomingItems([
-      {'path': file.path, 'name': 'clipboard.txt', 'mimeType': 'text/plain', 'size': await file.length()}
+      {
+        'path': file.path,
+        'name': 'clipboard.txt',
+        'mimeType': 'text/plain',
+        'size': await file.length()
+      }
     ]);
     setState(() => _status = 'Clipboard text added');
   }
@@ -160,7 +190,10 @@ class _VaultHomeState extends State<VaultHome> {
         }
         final digest = await _sha256(file);
         if (_cancelRequested) break;
-        if (!await client.hasStoredFile(sha256: digest, size: await file.length(), destinationId: _selectedDestinationId)) {
+        if (!await client.hasStoredFile(
+            sha256: digest,
+            size: await file.length(),
+            destinationId: _selectedDestinationId)) {
           await client.uploadFile(
             deviceId: deviceId,
             file: file,
@@ -168,7 +201,9 @@ class _VaultHomeState extends State<VaultHome> {
             mimeType: item.mimeType,
             destinationId: _selectedDestinationId,
             onProgress: (sent, total) {
-              if (mounted) setState(() => _progress = total == 0 ? 1 : sent / total);
+              if (mounted) {
+                setState(() => _progress = total == 0 ? 1 : sent / total);
+              }
             },
             isCancelled: () => _cancelRequested,
           );
@@ -189,7 +224,8 @@ class _VaultHomeState extends State<VaultHome> {
           _status = 'Uploaded $completed of ${batch.length} incoming item(s)';
         });
       } else if (mounted) {
-        setState(() => _status = 'Upload interrupted; remaining items are retained');
+        setState(
+            () => _status = 'Upload interrupted; remaining items are retained');
       }
     } catch (error) {
       if (mounted) setState(() => _status = 'Incoming upload error: $error');
@@ -215,8 +251,8 @@ class _VaultHomeState extends State<VaultHome> {
       final legacy = prefs.getString('token');
       if (legacy != null && legacy.isNotEmpty) {
         try {
-          final migrated = await _secure.invokeMethod<bool>(
-              'writeToken', {'token': legacy});
+          final migrated =
+              await _secure.invokeMethod<bool>('writeToken', {'token': legacy});
           if (migrated == true) {
             legacyToken = legacy;
             await prefs.remove('token');
@@ -229,11 +265,15 @@ class _VaultHomeState extends State<VaultHome> {
     // Migrate the first release's single global token into its server-specific
     // Keystore slot. Earlier builds already wrote the trusted server identity,
     // but did not persist the paired device ID in that profile.
-    if (legacyToken != null && legacyToken.isNotEmpty && servers.isNotEmpty &&
-        savedServer != null && savedDevice != null) {
+    if (legacyToken != null &&
+        legacyToken.isNotEmpty &&
+        servers.isNotEmpty &&
+        savedServer != null &&
+        savedDevice != null) {
       final normalized = savedServer.replaceAll(RegExp(r'/$'), '');
       final matching = servers.where((server) =>
-          server.endpoint.toString().replaceAll(RegExp(r'/$'), '') == normalized);
+          server.endpoint.toString().replaceAll(RegExp(r'/$'), '') ==
+          normalized);
       if (matching.isNotEmpty) {
         final oldProfile = matching.first;
         final migratedProfile = TrustedServer(
@@ -273,7 +313,9 @@ class _VaultHomeState extends State<VaultHome> {
         _server.text = initial.endpoint.toString();
         _deviceId = initial.deviceId;
       } else {
-        if (savedServer != null && savedServer.isNotEmpty) _server.text = savedServer;
+        if (savedServer != null && savedServer.isNotEmpty) {
+          _server.text = savedServer;
+        }
         _deviceId = savedDevice;
         _token = legacyToken;
       }
@@ -323,6 +365,211 @@ class _VaultHomeState extends State<VaultHome> {
     await _connect();
   }
 
+  Future<void> _setFanoutTarget(TrustedServer profile, bool enabled) async {
+    if (!enabled) {
+      setState(() => _fanoutTargets.remove(profile.serverId));
+      return;
+    }
+    if (_fanoutTargets.containsKey(profile.serverId) ||
+        _fanoutLoadingIds.contains(profile.serverId)) {
+      return;
+    }
+    setState(() => _fanoutLoadingIds.add(profile.serverId));
+    PhoneVaultClient? client;
+    try {
+      final token = await _secure.invokeMethod<String>(
+          'readServerToken', {'serverId': profile.serverId});
+      final deviceId = profile.deviceId;
+      if (token == null ||
+          token.isEmpty ||
+          deviceId == null ||
+          deviceId.isEmpty) {
+        throw StateError(
+            'Saved credentials are missing; pair this computer again');
+      }
+      client = PhoneVaultClient(profile.endpoint.toString(),
+          token: token, deviceId: deviceId);
+      if (!await client.health()) {
+        throw StateError('Server health check failed');
+      }
+      final identity = await client.identity();
+      final session = await client.session();
+      if (identity.serverId != profile.serverId ||
+          session.serverId != profile.serverId ||
+          session.deviceId != deviceId) {
+        throw StateError('Server/device identity mismatch');
+      }
+      final destinations = await client.destinations();
+      if (destinations.isEmpty) {
+        throw StateError('No destination folders exposed');
+      }
+      if (!mounted) return;
+      setState(() {
+        _fanoutTargets[profile.serverId] = _FanoutTarget(
+            profile: profile,
+            destinations: destinations,
+            destinationId: destinations.any((item) => item.id == 'device')
+                ? 'device'
+                : destinations.first.id,
+            status: 'Ready',
+            progress: 0);
+      });
+    } catch (error) {
+      if (mounted) {
+        setState(() => _status =
+            'Cannot add ${profile.displayName ?? profile.endpoint.host}: $error');
+      }
+    } finally {
+      client?.close();
+      if (mounted) setState(() => _fanoutLoadingIds.remove(profile.serverId));
+    }
+  }
+
+  Future<void> _uploadIncomingFanout() async {
+    if (_incoming.isEmpty || _fanoutTargets.isEmpty) return;
+    final batch = List<_IncomingFile>.from(_incoming);
+    final targets = _fanoutTargets.values.toList(growable: false);
+    _cancelRequested = false;
+    setState(() {
+      _busy = true;
+      for (final target in targets) {
+        target.status = 'Starting';
+        target.progress = 0;
+      }
+      _status =
+          'Sending ${batch.length} item(s) to ${targets.length} computer(s)...';
+    });
+    try {
+      for (final target in targets) {
+        if (_cancelRequested) break;
+        PhoneVaultClient? client;
+        var completed = 0;
+        var failures = 0;
+        try {
+          final token = await _secure.invokeMethod<String>(
+              'readServerToken', {'serverId': target.profile.serverId});
+          final deviceId = target.profile.deviceId;
+          if (token == null ||
+              token.isEmpty ||
+              deviceId == null ||
+              deviceId.isEmpty) {
+            throw StateError('Saved credentials are missing');
+          }
+          client = PhoneVaultClient(target.profile.endpoint.toString(),
+              token: token, deviceId: deviceId);
+          if (!await client.health()) {
+            throw StateError('Server health check failed');
+          }
+          final identity = await client.identity();
+          final session = await client.session();
+          if (identity.serverId != target.profile.serverId ||
+              session.serverId != target.profile.serverId ||
+              session.deviceId != deviceId) {
+            throw StateError('Server/device identity mismatch');
+          }
+          if (!target.destinations
+              .any((item) => item.id == target.destinationId)) {
+            throw StateError('Selected destination is no longer available');
+          }
+          if (mounted) setState(() => target.status = 'Uploading');
+          for (final item in batch) {
+            if (_cancelRequested) break;
+            final key = _fanoutKey(
+                target.profile.serverId, target.destinationId, item.path);
+            if (_fanoutDone.contains(key)) {
+              completed++;
+              continue;
+            }
+            try {
+              final file = File(item.path);
+              if (!await file.exists()) {
+                throw StateError('Staged file is missing');
+              }
+              final digest = await _sha256(file);
+              final size = await file.length();
+              final exists = await client.hasStoredFile(
+                  sha256: digest,
+                  size: size,
+                  destinationId: target.destinationId);
+              if (!exists) {
+                await client.uploadFile(
+                  deviceId: deviceId,
+                  file: file,
+                  sha256: digest,
+                  mimeType: item.mimeType,
+                  destinationId: target.destinationId,
+                  onProgress: (sent, total) {
+                    if (mounted) {
+                      setState(() => target.progress =
+                          (completed + (total == 0 ? 1 : sent / total)) /
+                              batch.length);
+                    }
+                  },
+                  isCancelled: () => _cancelRequested,
+                );
+                if (_cancelRequested) break;
+              }
+              _fanoutDone.add(key);
+              completed++;
+            } catch (error) {
+              failures++;
+              if (mounted) {
+                setState(() => target.status = '${item.name}: $error');
+              }
+            }
+            if (mounted) {
+              setState(() => target.progress =
+                  batch.isEmpty ? 1 : completed / batch.length);
+            }
+          }
+          if (mounted) {
+            setState(() {
+              target.status = _cancelRequested
+                  ? 'Interrupted ($completed/${batch.length})'
+                  : failures == 0
+                      ? 'Complete ($completed/${batch.length})'
+                      : 'Partial: $completed complete, $failures failed';
+            });
+          }
+        } catch (error) {
+          failures++;
+          if (mounted) setState(() => target.status = 'Failed: $error');
+        } finally {
+          client?.close();
+        }
+      }
+      if (!_cancelRequested) {
+        for (final item in batch) {
+          final allDone = targets.every((target) => _fanoutDone.contains(
+              _fanoutKey(
+                  target.profile.serverId, target.destinationId, item.path)));
+          if (allDone) {
+            final file = File(item.path);
+            if (await file.exists()) await file.delete();
+            if (mounted) {
+              setState(() =>
+                  _incoming.removeWhere((entry) => entry.path == item.path));
+            }
+          }
+        }
+        if (mounted) {
+          setState(() {
+            _status = _incoming.isEmpty
+                ? 'Batch delivered to all selected computers'
+                : 'Batch partially delivered; ${_incoming.length} item(s) retained for retry';
+          });
+        }
+      } else if (mounted) {
+        setState(() =>
+            _status = 'Interrupted; incomplete staged items are retained');
+      }
+    } catch (error) {
+      if (mounted) setState(() => _status = 'Batch transfer error: $error');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _loadDestinations() async {
     final client = _client;
     if (client == null || client.token == null) return;
@@ -332,13 +579,14 @@ class _VaultHomeState extends State<VaultHome> {
       setState(() {
         _destinations = destinations;
         if (!_destinations.any((item) => item.id == _selectedDestinationId)) {
-          _selectedDestinationId = _destinations.isNotEmpty
-              ? _destinations.first.id
-              : 'device';
+          _selectedDestinationId =
+              _destinations.isNotEmpty ? _destinations.first.id : 'device';
         }
       });
     } catch (error) {
-      if (mounted) setState(() => _status = 'Cannot load destination folders: $error');
+      if (mounted) {
+        setState(() => _status = 'Cannot load destination folders: $error');
+      }
     }
   }
 
@@ -357,7 +605,8 @@ class _VaultHomeState extends State<VaultHome> {
       _status = 'Checking server identity and connection...';
     });
     try {
-      final matches = _servers.where((item) => item.serverId == _selectedServerId);
+      final matches =
+          _servers.where((item) => item.serverId == _selectedServerId);
       final profile = matches.isEmpty ? null : matches.first;
       final url = profile?.endpoint.toString() ?? _server.text.trim();
       String? token;
@@ -366,15 +615,21 @@ class _VaultHomeState extends State<VaultHome> {
         token = await _secure.invokeMethod<String>(
             'readServerToken', {'serverId': profile.serverId});
         deviceId = profile.deviceId;
-        if (token == null || token.isEmpty || deviceId == null || deviceId.isEmpty) {
-          throw StateError('Saved server credentials are missing; pair this server again');
+        if (token == null ||
+            token.isEmpty ||
+            deviceId == null ||
+            deviceId.isEmpty) {
+          throw StateError(
+              'Saved server credentials are missing; pair this server again');
         }
       } else {
         token = _token;
         deviceId = _deviceId;
       }
       final client = PhoneVaultClient(url, token: token, deviceId: deviceId);
-      if (!await client.health()) throw StateError('Server health check failed');
+      if (!await client.health()) {
+        throw StateError('Server health check failed');
+      }
       final identity = await client.identity();
       if (profile == null) _pendingServerId = identity.serverId;
       if (profile != null) {
@@ -382,11 +637,13 @@ class _VaultHomeState extends State<VaultHome> {
         if (identity.serverId != profile.serverId ||
             session.serverId != profile.serverId ||
             session.deviceId != profile.deviceId) {
-          throw StateError('Saved server identity or device identity changed; refusing to trust endpoint');
+          throw StateError(
+              'Saved server identity or device identity changed; refusing to trust endpoint');
         }
       } else if (token != null && deviceId != null) {
         final session = await client.session();
-        if (session.serverId != identity.serverId || session.deviceId != deviceId) {
+        if (session.serverId != identity.serverId ||
+            session.deviceId != deviceId) {
           throw StateError('Legacy pairing identity mismatch');
         }
         await _secure.invokeMethod<bool>('writeServerToken', {
@@ -433,7 +690,8 @@ class _VaultHomeState extends State<VaultHome> {
       return;
     }
     if (_selectedServerId != null) {
-      setState(() => _status = 'This server is already paired. Select another endpoint to add a server.');
+      setState(() => _status =
+          'This server is already paired. Select another endpoint to add a server.');
       return;
     }
     setState(() {
@@ -441,20 +699,23 @@ class _VaultHomeState extends State<VaultHome> {
       _status = 'Pairing this server...';
     });
     try {
-      final pair = await client.pair(
-          _name.text.trim().isEmpty ? 'My Phone' : _name.text.trim());
+      final pair = await client
+          .pair(_name.text.trim().isEmpty ? 'My Phone' : _name.text.trim());
       final serverId = pair.serverId;
       if (serverId == null || serverId.isEmpty) {
         throw StateError('Server did not return a stable identity');
       }
       if (_pendingServerId != null && serverId != _pendingServerId) {
-        throw StateError('Server identity changed after connection; pairing was not saved');
+        throw StateError(
+            'Server identity changed after connection; pairing was not saved');
       }
       client.token = pair.token;
       client.deviceId = pair.deviceId;
       final pairedSession = await client.session();
-      if (pairedSession.serverId != serverId || pairedSession.deviceId != pair.deviceId) {
-        throw StateError('Pairing response does not match the authenticated server session');
+      if (pairedSession.serverId != serverId ||
+          pairedSession.deviceId != pair.deviceId) {
+        throw StateError(
+            'Pairing response does not match the authenticated server session');
       }
       await _secure.invokeMethod<bool>('writeServerToken', {
         'serverId': serverId,
@@ -483,7 +744,9 @@ class _VaultHomeState extends State<VaultHome> {
       await prefs.setString('server', client.baseUri.toString());
       await prefs.remove('token');
       await prefs.remove('device_id');
-      if (mounted) setState(() => _status = 'Paired and saved: ${client.baseUri.host}');
+      if (mounted) {
+        setState(() => _status = 'Paired and saved: ${client.baseUri.host}');
+      }
       await _loadDestinations();
     } catch (error) {
       if (mounted) setState(() => _status = 'Pairing error: $error');
@@ -522,7 +785,10 @@ class _VaultHomeState extends State<VaultHome> {
         setState(() => _fileName = item.name);
         final digest = await _sha256(file);
         if (_cancelRequested) break;
-        if (await client.hasStoredFile(sha256: digest, size: item.size, destinationId: _selectedDestinationId)) {
+        if (await client.hasStoredFile(
+            sha256: digest,
+            size: item.size,
+            destinationId: _selectedDestinationId)) {
           setState(() => _status = 'Skipped ${item.name}: already stored');
           continue;
         }
@@ -573,12 +839,15 @@ class _VaultHomeState extends State<VaultHome> {
               key: ValueKey('server-${_selectedServerId ?? 'new'}'),
               initialValue: _selectedServerId,
               decoration: const InputDecoration(
-                  labelText: 'Destination computer', border: OutlineInputBorder()),
-              items: _servers.map((server) => DropdownMenuItem(
-                value: server.serverId,
-                child: Text(server.displayName ?? server.endpoint.host,
-                    overflow: TextOverflow.ellipsis),
-              )).toList(),
+                  labelText: 'Destination computer',
+                  border: OutlineInputBorder()),
+              items: _servers
+                  .map((server) => DropdownMenuItem(
+                        value: server.serverId,
+                        child: Text(server.displayName ?? server.endpoint.host,
+                            overflow: TextOverflow.ellipsis),
+                      ))
+                  .toList(),
               onChanged: _busy ? null : _selectServer,
             ),
             Align(
@@ -587,6 +856,97 @@ class _VaultHomeState extends State<VaultHome> {
                 onPressed: _busy ? null : _startAddServer,
                 icon: const Icon(Icons.add),
                 label: const Text('Add another computer'),
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+          if (_servers.isNotEmpty) ...[
+            Card(
+              child: ExpansionTile(
+                initiallyExpanded: _fanoutTargets.isNotEmpty,
+                title: const Text('Send incoming items to multiple computers'),
+                subtitle: Text('${_fanoutTargets.length} target(s) selected'),
+                children: [
+                  for (final profile in _servers)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      child: Column(children: [
+                        CheckboxListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          value: _fanoutTargets.containsKey(profile.serverId),
+                          title: Text(
+                              profile.displayName ?? profile.endpoint.host),
+                          subtitle: _fanoutLoadingIds.contains(profile.serverId)
+                              ? const Text('Checking identity and folders...')
+                              : _fanoutTargets[profile.serverId] == null
+                                  ? const Text('Not selected')
+                                  : Text(
+                                      _fanoutTargets[profile.serverId]!.status),
+                          secondary: _fanoutLoadingIds
+                                  .contains(profile.serverId)
+                              ? const SizedBox(
+                                  width: 20,
+                                  height: 20,
+                                  child:
+                                      CircularProgressIndicator(strokeWidth: 2))
+                              : null,
+                          onChanged: _busy ||
+                                  _fanoutLoadingIds.contains(profile.serverId)
+                              ? null
+                              : (value) =>
+                                  _setFanoutTarget(profile, value ?? false),
+                        ),
+                        if (_fanoutTargets[profile.serverId] case final target?)
+                          Padding(
+                            padding: const EdgeInsets.only(
+                                left: 44, right: 8, bottom: 10),
+                            child: Column(children: [
+                              DropdownButtonFormField<String>(
+                                key: ValueKey(
+                                    'fanout-${profile.serverId}-${target.destinationId}'),
+                                initialValue: target.destinationId,
+                                isExpanded: true,
+                                decoration: const InputDecoration(
+                                    labelText: 'Destination folder',
+                                    isDense: true,
+                                    border: OutlineInputBorder()),
+                                items: target.destinations
+                                    .map((destination) => DropdownMenuItem(
+                                        value: destination.id,
+                                        child: Text(destination.name,
+                                            overflow: TextOverflow.ellipsis)))
+                                    .toList(),
+                                onChanged: _busy
+                                    ? null
+                                    : (value) {
+                                        if (value != null) {
+                                          setState(() =>
+                                              target.destinationId = value);
+                                        }
+                                      },
+                              ),
+                              const SizedBox(height: 6),
+                              LinearProgressIndicator(value: target.progress),
+                            ]),
+                          ),
+                      ]),
+                    ),
+                  if (_incoming.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: SizedBox(
+                          width: double.infinity,
+                          child: FilledButton.icon(
+                            onPressed: _busy || _fanoutTargets.isEmpty
+                                ? null
+                                : _uploadIncomingFanout,
+                            icon: const Icon(Icons.send_to_mobile),
+                            label: Text(
+                                'Send ${_incoming.length} item(s) to ${_fanoutTargets.length} computer(s)'),
+                          )),
+                    ),
+                ],
               ),
             ),
             const SizedBox(height: 12),
@@ -607,7 +967,8 @@ class _VaultHomeState extends State<VaultHome> {
           TextField(
               controller: _name,
               decoration: const InputDecoration(
-                  labelText: 'Phone device name', border: OutlineInputBorder())),
+                  labelText: 'Phone device name',
+                  border: OutlineInputBorder())),
           const SizedBox(height: 12),
           Row(children: [
             Expanded(
@@ -617,7 +978,8 @@ class _VaultHomeState extends State<VaultHome> {
             const SizedBox(width: 12),
             Expanded(
                 child: FilledButton(
-                    onPressed: _busy || _selectedServerId != null ? null : _pair,
+                    onPressed:
+                        _busy || _selectedServerId != null ? null : _pair,
                     child: const Text('Pair new server')))
           ]),
           if (_destinations.isNotEmpty) ...[
@@ -628,13 +990,19 @@ class _VaultHomeState extends State<VaultHome> {
               decoration: const InputDecoration(
                   labelText: 'Folder on selected computer',
                   border: OutlineInputBorder()),
-              items: _destinations.map((destination) => DropdownMenuItem(
-                value: destination.id,
-                child: Text(destination.name),
-              )).toList(),
-              onChanged: _busy ? null : (value) {
-                if (value != null) setState(() => _selectedDestinationId = value);
-              },
+              items: _destinations
+                  .map((destination) => DropdownMenuItem(
+                        value: destination.id,
+                        child: Text(destination.name),
+                      ))
+                  .toList(),
+              onChanged: _busy
+                  ? null
+                  : (value) {
+                      if (value != null) {
+                        setState(() => _selectedDestinationId = value);
+                      }
+                    },
             ),
           ],
           const SizedBox(height: 12),
@@ -675,18 +1043,24 @@ class _VaultHomeState extends State<VaultHome> {
                         dense: true,
                         contentPadding: EdgeInsets.zero,
                         leading: const Icon(Icons.attach_file),
-                        title: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-                        subtitle: Text('${item.mimeType} вЂў ${item.size} bytes'),
+                        title: Text(item.name,
+                            maxLines: 1, overflow: TextOverflow.ellipsis),
+                        subtitle:
+                            Text('${item.mimeType} РІР‚Сћ ${item.size} bytes'),
                         trailing: IconButton(
                           tooltip: 'Remove from incoming list',
-                          onPressed: _busy ? null : () => setState(() => _incoming.removeWhere((entry) => entry.path == item.path)),
+                          onPressed: _busy
+                              ? null
+                              : () => setState(() => _incoming.removeWhere(
+                                  (entry) => entry.path == item.path)),
                           icon: const Icon(Icons.close),
                         ),
                       ),
                     FilledButton.icon(
                       onPressed: _busy ? null : _uploadIncoming,
                       icon: const Icon(Icons.cloud_upload_outlined),
-                      label: Text('Upload ${_incoming.length} incoming item(s)'),
+                      label:
+                          Text('Upload ${_incoming.length} incoming item(s)'),
                     ),
                   ],
                 ),
