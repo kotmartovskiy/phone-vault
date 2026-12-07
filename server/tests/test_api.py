@@ -313,3 +313,123 @@ def test_existing_database_migrates_to_default_destination(tmp_path, monkeypatch
         ).fetchone()
     assert file_row["destination_id"] == "device"
     assert upload_row["destination_id"] == "device"
+
+
+def test_batch_uploads_share_timestamp_folder_and_deduplicate_within_batch(tmp_path, monkeypatch):
+    import re
+    import app.main as m
+    monkeypatch.setattr(m, "ROOT", tmp_path)
+    monkeypatch.setattr(m, "STORAGE", tmp_path / "storage")
+    monkeypatch.setattr(m, "DB_PATH", tmp_path / "db.sqlite3")
+    monkeypatch.setenv("PHONE_VAULT_DESTINATIONS", '{"archive":{"name":"Archive","path":"Archive"}}')
+    m.init_db()
+    device = client.post("/api/v1/devices/pair", json={"name": "batch-test"}).json()
+    auth = {"authorization": f"Bearer {device['token']}", "X-Device-ID": device["device_id"]}
+    batch_id = "a" * 32
+
+    def send_file(filename: str, payload: bytes):
+        digest = hashlib.sha256(payload).hexdigest()
+        created = client.post("/api/v1/uploads/resume", headers=auth, json={
+            "device_id": device["device_id"], "filename": filename,
+            "source_path": filename, "size": len(payload), "sha256": digest,
+            "destination_id": "archive", "batch_id": batch_id,
+        })
+        assert created.status_code == 200
+        upload_id = created.json()["upload_id"]
+        if payload:
+            assert client.put(
+                f"/api/v1/uploads/{upload_id}/chunks/0",
+                headers={**auth, "X-Upload-Offset": "0"}, content=payload,
+            ).status_code == 200
+        completed = client.post(f"/api/v1/uploads/{upload_id}/complete", headers=auth)
+        assert completed.status_code == 200
+        return digest
+
+    first_digest = send_file("one.txt", b"first file")
+    second_digest = send_file("two.txt", b"second file")
+    first = tmp_path / "storage" / "Archive"
+    folders = list(first.iterdir())
+    assert len(folders) == 1
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_aaaaaaaa", folders[0].name)
+    assert (folders[0] / "one.txt").read_bytes() == b"first file"
+    assert (folders[0] / "two.txt").read_bytes() == b"second file"
+
+    check_same_batch = client.get(
+        f"/api/v1/files/check?sha256={first_digest}&size=10&destination_id=archive&batch_id={batch_id}",
+        headers=auth,
+    )
+    assert check_same_batch.status_code == 200
+    assert check_same_batch.json()["exists"] is True
+
+    other_batch = "b" * 32
+    check_new_batch = client.get(
+        f"/api/v1/files/check?sha256={first_digest}&size=10&destination_id=archive&batch_id={other_batch}",
+        headers=auth,
+    )
+    assert check_new_batch.status_code == 200
+    assert check_new_batch.json()["exists"] is False
+    assert len(list(first.iterdir())) == 2
+
+
+def test_batch_id_cannot_be_reused_for_another_destination_or_device(tmp_path, monkeypatch):
+    import app.main as m
+    monkeypatch.setattr(m, "ROOT", tmp_path)
+    monkeypatch.setattr(m, "STORAGE", tmp_path / "storage")
+    monkeypatch.setattr(m, "DB_PATH", tmp_path / "db.sqlite3")
+    monkeypatch.setenv("PHONE_VAULT_DESTINATIONS", '{"archive":{"name":"Archive","path":"Archive"},"work":{"name":"Work","path":"Work"}}')
+    m.init_db()
+    first = client.post("/api/v1/devices/pair", json={"name": "first"}).json()
+    second = client.post("/api/v1/devices/pair", json={"name": "second"}).json()
+    auth1 = {"authorization": f"Bearer {first['token']}", "X-Device-ID": first["device_id"]}
+    auth2 = {"authorization": f"Bearer {second['token']}", "X-Device-ID": second["device_id"]}
+    batch_id = "c" * 32
+    assert client.get(
+        f"/api/v1/files/check?sha256={'0' * 64}&size=0&destination_id=archive&batch_id={batch_id}",
+        headers=auth1,
+    ).status_code == 200
+    conflict = client.post("/api/v1/uploads/resume", headers=auth1, json={
+        "device_id": first["device_id"], "filename": "x", "size": 0,
+        "destination_id": "work", "batch_id": batch_id,
+    })
+    assert conflict.status_code == 409
+    foreign = client.get(
+        f"/api/v1/files/check?sha256={'0' * 64}&size=0&destination_id=archive&batch_id={batch_id}",
+        headers=auth2,
+    )
+    assert foreign.status_code == 409
+
+
+def test_batch_resume_keeps_the_same_timestamp_folder(tmp_path, monkeypatch):
+    import app.main as m
+    monkeypatch.setattr(m, "ROOT", tmp_path)
+    monkeypatch.setattr(m, "STORAGE", tmp_path / "storage")
+    monkeypatch.setattr(m, "DB_PATH", tmp_path / "db.sqlite3")
+    m.init_db()
+    device = client.post("/api/v1/devices/pair", json={"name": "batch-resume"}).json()
+    auth = {"authorization": f"Bearer {device['token']}", "X-Device-ID": device["device_id"]}
+    batch_id = "d" * 32
+    request = {
+        "device_id": device["device_id"], "filename": "resume.bin", "size": 6,
+        "sha256": hashlib.sha256(b"abcdef").hexdigest(),
+        "destination_id": "device", "batch_id": batch_id,
+    }
+    first = client.post("/api/v1/uploads/resume", headers=auth, json=request)
+    assert first.status_code == 200
+    upload_id = first.json()["upload_id"]
+    assert client.put(
+        f"/api/v1/uploads/{upload_id}/chunks/0",
+        headers={**auth, "X-Upload-Offset": "0"}, content=b"abc",
+    ).status_code == 200
+    with m.db() as connection:
+        folder_before = connection.execute(
+            "SELECT folder_name FROM batches WHERE id=?", (batch_id,)
+        ).fetchone()["folder_name"]
+    resumed = client.post("/api/v1/uploads/resume", headers=auth, json=request)
+    assert resumed.status_code == 200
+    assert resumed.json()["upload_id"] == upload_id
+    assert resumed.json()["received_bytes"] == 3
+    with m.db() as connection:
+        folder_after = connection.execute(
+            "SELECT folder_name FROM batches WHERE id=?", (batch_id,)
+        ).fetchone()["folder_name"]
+    assert folder_after == folder_before

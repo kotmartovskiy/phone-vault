@@ -1,4 +1,6 @@
 import 'dart:io';
+import 'dart:convert';
+import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -86,6 +88,43 @@ class _VaultHomeState extends State<VaultHome> {
   final Set<String> _fanoutDone = {};
   String _fanoutKey(String serverId, String destinationId, String path) =>
       '$serverId::$destinationId::$path';
+
+  String _batchPreferenceKey(
+      String serverId, String destinationId, String path) {
+    final pathHash = sha256.convert(utf8.encode(path)).toString();
+    return 'phone_vault.batch.$serverId.$destinationId.$pathHash';
+  }
+
+  Future<String> _batchIdForFiles({
+    required String serverId,
+    required String destinationId,
+    required List<String> paths,
+  }) async {
+    final prefs = _prefs;
+    if (prefs == null) throw StateError('Local preferences are not ready');
+    final keys = paths
+        .map((path) => _batchPreferenceKey(serverId, destinationId, path))
+        .toList(growable: false);
+    final existing = keys.map(prefs.getString).whereType<String>().toSet();
+    final random = Random.secure();
+    final batchId = existing.isEmpty
+        ? List.generate(32, (_) => random.nextInt(16).toRadixString(16)).join()
+        : existing.first;
+    // Keep every still-staged member of a partially completed batch in the
+    // same server-side timestamp folder, including after app restarts.
+    for (final key in keys) {
+      await prefs.setString(key, batchId);
+    }
+    return batchId;
+  }
+
+  Future<void> _clearBatchMapping({
+    required String serverId,
+    required String destinationId,
+    required String path,
+  }) async {
+    await _prefs?.remove(_batchPreferenceKey(serverId, destinationId, path));
+  }
 
   @override
   void initState() {
@@ -471,6 +510,11 @@ class _VaultHomeState extends State<VaultHome> {
               .any((item) => item.id == target.destinationId)) {
             throw StateError('Selected destination is no longer available');
           }
+          final batchId = await _batchIdForFiles(
+            serverId: target.profile.serverId,
+            destinationId: target.destinationId,
+            paths: batch.map((item) => item.path).toList(),
+          );
           if (mounted) setState(() => target.status = 'Uploading');
           for (final item in batch) {
             if (_cancelRequested) break;
@@ -490,7 +534,8 @@ class _VaultHomeState extends State<VaultHome> {
               final exists = await client.hasStoredFile(
                   sha256: digest,
                   size: size,
-                  destinationId: target.destinationId);
+                  destinationId: target.destinationId,
+                  batchId: batchId);
               if (!exists) {
                 await client.uploadFile(
                   deviceId: deviceId,
@@ -498,6 +543,7 @@ class _VaultHomeState extends State<VaultHome> {
                   sha256: digest,
                   mimeType: item.mimeType,
                   destinationId: target.destinationId,
+                  batchId: batchId,
                   onProgress: (sent, total) {
                     if (mounted) {
                       setState(() => target.progress =
@@ -546,6 +592,13 @@ class _VaultHomeState extends State<VaultHome> {
           if (allDone) {
             final file = File(item.path);
             if (await file.exists()) await file.delete();
+            for (final target in targets) {
+              await _clearBatchMapping(
+                serverId: target.profile.serverId,
+                destinationId: target.destinationId,
+                path: item.path,
+              );
+            }
             if (mounted) {
               setState(() =>
                   _incoming.removeWhere((entry) => entry.path == item.path));
@@ -778,6 +831,12 @@ class _VaultHomeState extends State<VaultHome> {
       _status = 'Uploading ${selected.length} selected file(s)...';
     });
     try {
+      final serverId = _selectedServerId ?? client.baseUri.host;
+      final batchId = await _batchIdForFiles(
+        serverId: serverId,
+        destinationId: _selectedDestinationId,
+        paths: selected.map((item) => item.path).toList(),
+      );
       for (var i = 0; i < selected.length; i++) {
         if (_cancelRequested) break;
         final item = selected[i];
@@ -788,7 +847,8 @@ class _VaultHomeState extends State<VaultHome> {
         if (await client.hasStoredFile(
             sha256: digest,
             size: item.size,
-            destinationId: _selectedDestinationId)) {
+            destinationId: _selectedDestinationId,
+            batchId: batchId)) {
           setState(() => _status = 'Skipped ${item.name}: already stored');
           continue;
         }
@@ -797,6 +857,7 @@ class _VaultHomeState extends State<VaultHome> {
           file: file,
           sha256: digest,
           destinationId: _selectedDestinationId,
+          batchId: batchId,
           onProgress: (sent, total) {
             if (mounted) {
               setState(() => _progress = total == 0 ? 1 : sent / total);
@@ -809,6 +870,13 @@ class _VaultHomeState extends State<VaultHome> {
         setState(() =>
             _status = 'Upload interrupted; partial data was kept for resume');
       } else {
+        for (final item in selected) {
+          await _clearBatchMapping(
+            serverId: serverId,
+            destinationId: _selectedDestinationId,
+            path: item.path,
+          );
+        }
         setState(() {
           _progress = 1;
           _status = 'All selected files uploaded; originals were not modified';

@@ -190,3 +190,11 @@ Configuration note: each server administrator must set PHONE_VAULT_DESTINATIONS 
 - [ ] Validate fan-out on a physical Android phone.
 
 Current validation boundary: Flutter unit/widget tests and emulator share-intake smoke test pass; live multi-server fan-out still needs two reachable, configured server instances. Completion state is kept in the running client session; after app restart, server-side hash/destination checks prevent re-uploading already finalized files.
+
+### Timestamped transfer directories
+- [x] Create one server-side timestamped subfolder per transfer batch and destination.
+- [x] Keep all files from one batch together; create a separate folder for a later batch.
+- [x] Scope resumable uploads and deduplication to the batch.
+- [x] Persist batch associations on Android so retries after app restart retain the original folder.
+- [x] Preserve legacy API behavior for clients that omit batch_id.
+- [ ] Verify on two live target computers and a physical Android device.

@@ -95,3 +95,7 @@ License has not been selected yet.
 The Android client can select several previously paired computers for one incoming batch. Each target is re-authenticated against its saved server ID and device ID before transfer. Every computer has its own server-defined destination folder selection, upload progress and result.
 
 The same staged file is uploaded independently to each selected target. A failed target does not prevent delivery to the others; the staged copy remains on the phone until every selected target has acknowledged the file. Retrying reuses resumable upload state and destination-scoped SHA-256 deduplication, so already completed targets are not sent the bytes again. Phone originals are never deleted.
+
+### Timestamped folders for incoming transfers
+
+Each new send creates a dedicated subfolder inside the chosen destination on the receiving computer. The name uses the receiver's local time, for example 2026-12-08_22-41-03_a1b2c3d4. All files sent together to that computer and destination land in the same folder. A later send gets a new folder. The Android client remembers the batch identity for staged items, so a partially completed transfer resumes into its original folder after an app restart.

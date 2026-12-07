@@ -21,3 +21,13 @@ This document will become the canonical protocol contract before Phase 1 impleme
 - Upload create/resume requests carry destination_id; omitted values default to device for backward compatibility.
 - File deduplication is scoped to the destination ID. The same bytes may intentionally be sent to a second destination.
 - Destination IDs are server-defined. Client-supplied absolute paths are never accepted.
+
+## Timestamped transfer batches
+
+- Every new Android upload flow generates one opaque 128-bit batch_id per target computer and destination.
+- The server binds a batch ID to the authenticated device and destination; it cannot be reused by another device or for another destination.
+- The server creates one subdirectory beneath the selected allowlisted destination when the batch is first checked or uploaded.
+- Directory format is YYYY-MM-DD_HH-MM-SS_<8-hex-suffix>, using the receiving server's local time. The suffix prevents collisions for batches created within the same second.
+- All files in the same transfer batch are stored in that subdirectory. A different transfer creates a different directory.
+- Resumable upload and deduplication are scoped to the batch as well as the destination. The Android client persists per-staged-file batch associations so interrupted batches keep their folder after app restart.
+- Legacy API clients that omit batch_id retain the pre-batch destination behavior.
