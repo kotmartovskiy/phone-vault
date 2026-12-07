@@ -18,6 +18,7 @@ import java.nio.charset.StandardCharsets
 import java.security.KeyStore
 import android.util.Base64
 import java.util.Locale
+import java.security.MessageDigest
 import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -128,6 +129,24 @@ class MainActivity : FlutterActivity() {
                     }
                     "deleteToken" -> {
                         getPreferences(MODE_PRIVATE).edit().remove("secure_token").apply()
+                        result.success(true)
+                    }
+                    "writeServerToken" -> {
+                        val serverId = call.argument<String>("serverId")
+                        val token = call.argument<String>("token")
+                        require(!serverId.isNullOrBlank() && !token.isNullOrBlank()) { "serverId/token is empty" }
+                        writeEncryptedToken(serverTokenKey(serverId), token)
+                        result.success(true)
+                    }
+                    "readServerToken" -> {
+                        val serverId = call.argument<String>("serverId")
+                        require(!serverId.isNullOrBlank()) { "serverId is empty" }
+                        result.success(readEncryptedToken(serverTokenKey(serverId)))
+                    }
+                    "deleteServerToken" -> {
+                        val serverId = call.argument<String>("serverId")
+                        require(!serverId.isNullOrBlank()) { "serverId is empty" }
+                        getPreferences(MODE_PRIVATE).edit().remove(serverTokenKey(serverId)).apply()
                         result.success(true)
                     }
                     else -> result.notImplemented()
@@ -268,6 +287,35 @@ class MainActivity : FlutterActivity() {
             handler.removeCallbacks(finish)
             result.error("NSD", e.message, null)
         }
+    }
+
+    private fun serverTokenKey(serverId: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(serverId.toByteArray(StandardCharsets.UTF_8))
+        return "secure_server_token_" + digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun writeEncryptedToken(preferenceKey: String, token: String) {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, getSharedSecret())
+        val encrypted = Base64.encodeToString(
+            cipher.iv + cipher.doFinal(token.toByteArray(StandardCharsets.UTF_8)),
+            Base64.NO_WRAP
+        )
+        getPreferences(MODE_PRIVATE).edit().putString(preferenceKey, encrypted).apply()
+    }
+
+    private fun readEncryptedToken(preferenceKey: String): String? {
+        val encoded = getPreferences(MODE_PRIVATE).getString(preferenceKey, null) ?: return null
+        val raw = Base64.decode(encoded, Base64.DEFAULT)
+        require(raw.size > 12) { "invalid secure token" }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(
+            Cipher.DECRYPT_MODE,
+            getSharedSecret(),
+            GCMParameterSpec(128, raw.copyOfRange(0, 12))
+        )
+        return cipher.doFinal(raw.copyOfRange(12, raw.size)).toString(StandardCharsets.UTF_8)
     }
 
     private fun getSharedSecret(): SecretKey {

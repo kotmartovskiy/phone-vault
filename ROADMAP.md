@@ -161,3 +161,21 @@ Add a platform adapter boundary for network/server discovery and Android backgro
 - [ ] Add transfer history and per-destination results for multi-server batches.
 
 Current limitation: this increment uploads to the currently active paired server and that server's existing per-device storage location. Multi-server routing and named destination folders remain unimplemented.
+
+
+## Multi-server routing increment — 2026-12-08
+
+- [x] Add per-server encrypted token slots backed by Android Keystore.
+- [x] Persist server ID, endpoint and paired device ID in separate trusted profiles.
+- [x] Verify authenticated server and device identity when selecting a saved computer.
+- [x] Migrate first-release single-server credentials into the per-server profile format.
+- [x] Add server-defined destination IDs and labels.
+- [x] Add destination selection to the Android upload UI.
+- [x] Route resumable uploads and deduplication to the selected destination.
+- [x] Migrate existing database rows to the legacy device destination.
+- [x] Add server allowlist, path traversal and destination-scoped deduplication tests.
+- [ ] Configure named destination folders on each actual computer and validate them against its real filesystem.
+- [ ] Add multi-select fan-out to several computers in one action, with independent results and retry state.
+- [ ] Validate pairing and switching among at least two live servers on a physical Android device.
+
+Configuration note: each server administrator must set PHONE_VAULT_DESTINATIONS to the relative folders they explicitly want to expose. The Android app cannot browse arbitrary remote filesystem paths.

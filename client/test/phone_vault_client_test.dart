@@ -23,4 +23,29 @@ void main() {
       throwsA(isA<FormatException>()),
     );
   });
+
+  test('ServerIdentityInfo parses public server identity', () {
+    final identity = ServerIdentityInfo.fromJson({
+      'server_id': 'server-789',
+      'version': '0.3.0',
+    });
+    expect(identity.serverId, 'server-789');
+    expect(identity.version, '0.3.0');
+  });
+
+  test('ServerDestination parses server-defined destination ID', () {
+    final destination = ServerDestination.fromJson({
+      'id': 'work',
+      'name': 'Work files',
+    });
+    expect(destination.id, 'work');
+    expect(destination.name, 'Work files');
+  });
+
+  test('ServerDestination rejects arbitrary incomplete destination data', () {
+    expect(
+      () => ServerDestination.fromJson({'id': '../outside', 'name': ''}),
+      throwsA(isA<FormatException>()),
+    );
+  });
 }

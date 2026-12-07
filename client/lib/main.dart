@@ -51,6 +51,7 @@ class VaultHome extends StatefulWidget {
 class _VaultHomeState extends State<VaultHome> {
   final _server = TextEditingController(text: 'http://192.168.3.236:8766');
   final _name = TextEditingController(text: 'My Phone');
+  final _serverLabel = TextEditingController();
   PhoneVaultClient? _client;
   String? _deviceId, _token, _fileName;
   String _status = 'Not connected';
@@ -61,6 +62,11 @@ class _VaultHomeState extends State<VaultHome> {
   static const _secure = MethodChannel('phone_vault/secure_storage');
   static const _share = MethodChannel('phone_vault/share_intake');
   final List<_IncomingFile> _incoming = [];
+  List<TrustedServer> _servers = [];
+  String? _selectedServerId;
+  String? _pendingServerId;
+  List<ServerDestination> _destinations = const [];
+  String _selectedDestinationId = 'device';
 
   @override
   void initState() {
@@ -154,12 +160,13 @@ class _VaultHomeState extends State<VaultHome> {
         }
         final digest = await _sha256(file);
         if (_cancelRequested) break;
-        if (!await client.hasStoredFile(sha256: digest, size: await file.length())) {
+        if (!await client.hasStoredFile(sha256: digest, size: await file.length(), destinationId: _selectedDestinationId)) {
           await client.uploadFile(
             deviceId: deviceId,
             file: file,
             sha256: digest,
             mimeType: item.mimeType,
+            destinationId: _selectedDestinationId,
             onProgress: (sent, total) {
               if (mounted) setState(() => _progress = total == 0 ? 1 : sent / total);
             },
@@ -192,44 +199,146 @@ class _VaultHomeState extends State<VaultHome> {
   }
 
   Future<void> _loadSaved() async {
-    final p = await SharedPreferences.getInstance();
-    _prefs = p;
-    final savedServer = p.getString('server');
-    final savedDevice = p.getString('device_id');
-    String? savedToken;
+    final prefs = await SharedPreferences.getInstance();
+    _prefs = prefs;
+    final registry = TrustedServerRegistry(prefs);
+    final servers = registry.load().toList();
+    final savedServer = prefs.getString('server');
+    final savedDevice = prefs.getString('device_id');
+    String? legacyToken;
     try {
-      savedToken = await _secure.invokeMethod<String>('readToken');
+      legacyToken = await _secure.invokeMethod<String>('readToken');
     } on PlatformException {
-      savedToken = null;
+      legacyToken = null;
     }
-    if (savedToken == null || savedToken.isEmpty) {
-      final legacy = p.getString('token');
+    if (legacyToken == null || legacyToken.isEmpty) {
+      final legacy = prefs.getString('token');
       if (legacy != null && legacy.isNotEmpty) {
         try {
-          final migrated =
-              await _secure.invokeMethod<bool>('writeToken', {'token': legacy});
+          final migrated = await _secure.invokeMethod<bool>(
+              'writeToken', {'token': legacy});
           if (migrated == true) {
-            savedToken = legacy;
-            await p.remove('token');
+            legacyToken = legacy;
+            await prefs.remove('token');
           }
         } on PlatformException {
-          savedToken = legacy;
+          legacyToken = legacy;
         }
       }
     }
-    if (mounted) {
+    // Migrate the first release's single global token into its server-specific
+    // Keystore slot. Earlier builds already wrote the trusted server identity,
+    // but did not persist the paired device ID in that profile.
+    if (legacyToken != null && legacyToken.isNotEmpty && servers.isNotEmpty &&
+        savedServer != null && savedDevice != null) {
+      final normalized = savedServer.replaceAll(RegExp(r'/$'), '');
+      final matching = servers.where((server) =>
+          server.endpoint.toString().replaceAll(RegExp(r'/$'), '') == normalized);
+      if (matching.isNotEmpty) {
+        final oldProfile = matching.first;
+        final migratedProfile = TrustedServer(
+          serverId: oldProfile.serverId,
+          endpoint: oldProfile.endpoint,
+          displayName: oldProfile.displayName,
+          deviceId: oldProfile.deviceId ?? savedDevice,
+          trustedAt: oldProfile.trustedAt,
+        );
+        try {
+          await _secure.invokeMethod<bool>('writeServerToken', {
+            'serverId': oldProfile.serverId,
+            'token': legacyToken,
+          });
+          await registry.save(migratedProfile);
+          await _secure.invokeMethod<bool>('deleteToken');
+          await prefs.remove('token');
+          servers
+            ..removeWhere((server) => server.serverId == oldProfile.serverId)
+            ..add(migratedProfile);
+          legacyToken = null;
+        } on PlatformException {
+          // Keep the legacy token intact if migration cannot be completed.
+        }
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _servers = servers;
+      if (servers.isNotEmpty) {
+        final matching = servers.where((server) =>
+            savedServer != null &&
+            server.endpoint.toString().replaceAll(RegExp(r'/$'), '') ==
+                savedServer.replaceAll(RegExp(r'/$'), ''));
+        final initial = matching.isNotEmpty ? matching.first : servers.first;
+        _selectedServerId = initial.serverId;
+        _server.text = initial.endpoint.toString();
+        _deviceId = initial.deviceId;
+      } else {
+        if (savedServer != null && savedServer.isNotEmpty) _server.text = savedServer;
+        _deviceId = savedDevice;
+        _token = legacyToken;
+      }
+      _status = servers.isNotEmpty
+          ? 'Select a saved server or connect'
+          : legacyToken != null
+              ? 'Legacy pairing available; connect to migrate it'
+              : 'Not connected';
+    });
+    await _loadPendingShares();
+  }
+
+  void _startAddServer() {
+    _client?.close();
+    _client = null;
+    setState(() {
+      _selectedServerId = null;
+      _pendingServerId = null;
+      _server.clear();
+      _serverLabel.clear();
+      _deviceId = null;
+      _token = null;
+      _destinations = const [];
+      _selectedDestinationId = 'device';
+      _status = 'Enter the new computer server URL, then connect and pair';
+    });
+  }
+
+  Future<void> _selectServer(String? serverId) async {
+    if (serverId == null) return;
+    final matches = _servers.where((server) => server.serverId == serverId);
+    if (matches.isEmpty) return;
+    final profile = matches.first;
+    setState(() {
+      _selectedServerId = serverId;
+      _pendingServerId = serverId;
+      _server.text = profile.endpoint.toString();
+      _serverLabel.text = profile.displayName ?? profile.endpoint.host;
+      _deviceId = profile.deviceId;
+      _token = null;
+      _destinations = const [];
+      _selectedDestinationId = 'device';
+      _status = 'Selected ${profile.displayName ?? profile.endpoint.host}';
+    });
+    _client?.close();
+    _client = null;
+    await _connect();
+  }
+
+  Future<void> _loadDestinations() async {
+    final client = _client;
+    if (client == null || client.token == null) return;
+    try {
+      final destinations = await client.destinations();
+      if (!mounted) return;
       setState(() {
-        if (savedServer != null && savedServer.isNotEmpty) {
-          _server.text = savedServer;
-        }
-        if (savedDevice != null && savedDevice.isNotEmpty) {
-          _deviceId = savedDevice;
-        }
-        if (savedToken != null && savedToken.isNotEmpty) {
-          _token = savedToken;
-          _status = 'Saved pairing available';
+        _destinations = destinations;
+        if (!_destinations.any((item) => item.id == _selectedDestinationId)) {
+          _selectedDestinationId = _destinations.isNotEmpty
+              ? _destinations.first.id
+              : 'device';
         }
       });
+    } catch (error) {
+      if (mounted) setState(() => _status = 'Cannot load destination folders: $error');
     }
   }
 
@@ -238,26 +347,80 @@ class _VaultHomeState extends State<VaultHome> {
     _client?.close();
     _server.dispose();
     _name.dispose();
+    _serverLabel.dispose();
     super.dispose();
   }
 
   Future<void> _connect() async {
     setState(() {
       _busy = true;
-      _status = 'Checking server...';
+      _status = 'Checking server identity and connection...';
     });
     try {
-      final url = _server.text.trim();
-      final client = PhoneVaultClient(url, token: _token, deviceId: _deviceId);
-      if (!await client.health()) {
-        throw StateError('Server health check failed');
+      final matches = _servers.where((item) => item.serverId == _selectedServerId);
+      final profile = matches.isEmpty ? null : matches.first;
+      final url = profile?.endpoint.toString() ?? _server.text.trim();
+      String? token;
+      String? deviceId;
+      if (profile != null) {
+        token = await _secure.invokeMethod<String>(
+            'readServerToken', {'serverId': profile.serverId});
+        deviceId = profile.deviceId;
+        if (token == null || token.isEmpty || deviceId == null || deviceId.isEmpty) {
+          throw StateError('Saved server credentials are missing; pair this server again');
+        }
+      } else {
+        token = _token;
+        deviceId = _deviceId;
+      }
+      final client = PhoneVaultClient(url, token: token, deviceId: deviceId);
+      if (!await client.health()) throw StateError('Server health check failed');
+      final identity = await client.identity();
+      if (profile == null) _pendingServerId = identity.serverId;
+      if (profile != null) {
+        final session = await client.session();
+        if (identity.serverId != profile.serverId ||
+            session.serverId != profile.serverId ||
+            session.deviceId != profile.deviceId) {
+          throw StateError('Saved server identity or device identity changed; refusing to trust endpoint');
+        }
+      } else if (token != null && deviceId != null) {
+        final session = await client.session();
+        if (session.serverId != identity.serverId || session.deviceId != deviceId) {
+          throw StateError('Legacy pairing identity mismatch');
+        }
+        await _secure.invokeMethod<bool>('writeServerToken', {
+          'serverId': identity.serverId,
+          'token': token,
+        });
+        final migrated = TrustedServer(
+          serverId: identity.serverId,
+          endpoint: client.baseUri,
+          displayName: client.baseUri.host,
+          deviceId: deviceId,
+          trustedAt: DateTime.now().toUtc(),
+        );
+        final prefs = _prefs;
+        if (prefs == null) throw StateError('Local preferences are not ready');
+        final registry = TrustedServerRegistry(prefs);
+        await registry.save(migrated);
+        _servers = registry.load();
+        _selectedServerId = identity.serverId;
+        await _secure.invokeMethod<bool>('deleteToken');
+        _token = null;
       }
       _client?.close();
       _client = client;
+      _deviceId = deviceId;
       await _prefs?.setString('server', url);
-      setState(() => _status = 'Server is reachable');
-    } catch (e) {
-      setState(() => _status = 'Connection error: $e');
+      if (mounted) {
+        setState(() => _status = token == null
+            ? 'Server ${client.baseUri.host} is reachable; pair to add it'
+            : 'Connected and authenticated: ${profile?.displayName ?? client.baseUri.host}');
+      }
+      if (token != null) await _loadDestinations();
+    } catch (error) {
+      setState(() => _status = 'Connection error: $error');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -266,42 +429,64 @@ class _VaultHomeState extends State<VaultHome> {
   Future<void> _pair() async {
     final client = _client;
     if (client == null) {
-      setState(() => _status = 'Connect to the server first');
+      setState(() => _status = 'Connect to a new server first');
+      return;
+    }
+    if (_selectedServerId != null) {
+      setState(() => _status = 'This server is already paired. Select another endpoint to add a server.');
       return;
     }
     setState(() {
       _busy = true;
-      _status = 'Pairing...';
+      _status = 'Pairing this server...';
     });
     try {
-      final pair = await client
-          .pair(_name.text.trim().isEmpty ? 'My Phone' : _name.text.trim());
+      final pair = await client.pair(
+          _name.text.trim().isEmpty ? 'My Phone' : _name.text.trim());
+      final serverId = pair.serverId;
+      if (serverId == null || serverId.isEmpty) {
+        throw StateError('Server did not return a stable identity');
+      }
+      if (_pendingServerId != null && serverId != _pendingServerId) {
+        throw StateError('Server identity changed after connection; pairing was not saved');
+      }
+      client.token = pair.token;
+      client.deviceId = pair.deviceId;
+      final pairedSession = await client.session();
+      if (pairedSession.serverId != serverId || pairedSession.deviceId != pair.deviceId) {
+        throw StateError('Pairing response does not match the authenticated server session');
+      }
+      await _secure.invokeMethod<bool>('writeServerToken', {
+        'serverId': serverId,
+        'token': pair.token,
+      });
+      final profile = TrustedServer(
+        serverId: serverId,
+        endpoint: client.baseUri,
+        displayName: _serverLabel.text.trim().isEmpty
+            ? client.baseUri.host
+            : _serverLabel.text.trim(),
+        deviceId: pair.deviceId,
+        trustedAt: DateTime.now().toUtc(),
+      );
+      final prefs = _prefs;
+      if (prefs == null) throw StateError('Local preferences are not ready');
+      final registry = TrustedServerRegistry(prefs);
+      await registry.save(profile);
+      _servers = registry.load();
+      _selectedServerId = serverId;
+      _pendingServerId = serverId;
       _token = pair.token;
       _deviceId = pair.deviceId;
       client.token = pair.token;
       client.deviceId = pair.deviceId;
-      await _prefs?.setString('device_id', pair.deviceId);
-      if (pair.serverId != null && pair.serverId!.isNotEmpty) {
-        final prefs = _prefs;
-        if (prefs != null) {
-          await TrustedServerRegistry(prefs).save(TrustedServer(
-            serverId: pair.serverId!,
-            endpoint: client.baseUri,
-            displayName: _name.text.trim().isEmpty
-                ? 'Phone Vault server'
-                : _name.text.trim(),
-            trustedAt: DateTime.now().toUtc(),
-          ));
-        }
-      }
-      await _secure.invokeMethod<bool>('writeToken', {'token': pair.token});
-      await _prefs?.remove('token');
-      setState(() {
-        _deviceId = pair.deviceId;
-        _status = 'Paired successfully; token saved locally';
-      });
-    } catch (e) {
-      setState(() => _status = 'Pairing error: $e');
+      await prefs.setString('server', client.baseUri.toString());
+      await prefs.remove('token');
+      await prefs.remove('device_id');
+      if (mounted) setState(() => _status = 'Paired and saved: ${client.baseUri.host}');
+      await _loadDestinations();
+    } catch (error) {
+      if (mounted) setState(() => _status = 'Pairing error: $error');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -337,7 +522,7 @@ class _VaultHomeState extends State<VaultHome> {
         setState(() => _fileName = item.name);
         final digest = await _sha256(file);
         if (_cancelRequested) break;
-        if (await client.hasStoredFile(sha256: digest, size: item.size)) {
+        if (await client.hasStoredFile(sha256: digest, size: item.size, destinationId: _selectedDestinationId)) {
           setState(() => _status = 'Skipped ${item.name}: already stored');
           continue;
         }
@@ -345,6 +530,7 @@ class _VaultHomeState extends State<VaultHome> {
           deviceId: deviceId,
           file: file,
           sha256: digest,
+          destinationId: _selectedDestinationId,
           onProgress: (sent, total) {
             if (mounted) {
               setState(() => _progress = total == 0 ? 1 : sent / total);
@@ -382,15 +568,46 @@ class _VaultHomeState extends State<VaultHome> {
     return Scaffold(
         appBar: AppBar(title: const Text('Phone Vault')),
         body: ListView(padding: const EdgeInsets.all(20), children: [
+          if (_servers.isNotEmpty) ...[
+            DropdownButtonFormField<String>(
+              key: ValueKey('server-${_selectedServerId ?? 'new'}'),
+              initialValue: _selectedServerId,
+              decoration: const InputDecoration(
+                  labelText: 'Destination computer', border: OutlineInputBorder()),
+              items: _servers.map((server) => DropdownMenuItem(
+                value: server.serverId,
+                child: Text(server.displayName ?? server.endpoint.host,
+                    overflow: TextOverflow.ellipsis),
+              )).toList(),
+              onChanged: _busy ? null : _selectServer,
+            ),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                onPressed: _busy ? null : _startAddServer,
+                icon: const Icon(Icons.add),
+                label: const Text('Add another computer'),
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
           TextField(
               controller: _server,
+              enabled: _selectedServerId == null && !_busy,
               decoration: const InputDecoration(
-                  labelText: 'Server URL', border: OutlineInputBorder())),
+                  labelText: 'New server URL', border: OutlineInputBorder())),
+          const SizedBox(height: 12),
+          if (_selectedServerId == null)
+            TextField(
+                controller: _serverLabel,
+                decoration: const InputDecoration(
+                    labelText: 'Computer label (ENG, Lenovo, Work...)',
+                    border: OutlineInputBorder())),
           const SizedBox(height: 12),
           TextField(
               controller: _name,
               decoration: const InputDecoration(
-                  labelText: 'Device name', border: OutlineInputBorder())),
+                  labelText: 'Phone device name', border: OutlineInputBorder())),
           const SizedBox(height: 12),
           Row(children: [
             Expanded(
@@ -400,8 +617,26 @@ class _VaultHomeState extends State<VaultHome> {
             const SizedBox(width: 12),
             Expanded(
                 child: FilledButton(
-                    onPressed: _busy ? null : _pair, child: const Text('Pair')))
+                    onPressed: _busy || _selectedServerId != null ? null : _pair,
+                    child: const Text('Pair new server')))
           ]),
+          if (_destinations.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              key: ValueKey('destination-$_selectedDestinationId'),
+              initialValue: _selectedDestinationId,
+              decoration: const InputDecoration(
+                  labelText: 'Folder on selected computer',
+                  border: OutlineInputBorder()),
+              items: _destinations.map((destination) => DropdownMenuItem(
+                value: destination.id,
+                child: Text(destination.name),
+              )).toList(),
+              onChanged: _busy ? null : (value) {
+                if (value != null) setState(() => _selectedDestinationId = value);
+              },
+            ),
+          ],
           const SizedBox(height: 12),
           if (_busy) ...[
             FilledButton.icon(
@@ -441,7 +676,7 @@ class _VaultHomeState extends State<VaultHome> {
                         contentPadding: EdgeInsets.zero,
                         leading: const Icon(Icons.attach_file),
                         title: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-                        subtitle: Text('${item.mimeType} • ${item.size} bytes'),
+                        subtitle: Text('${item.mimeType} вЂў ${item.size} bytes'),
                         trailing: IconButton(
                           tooltip: 'Remove from incoming list',
                           onPressed: _busy ? null : () => setState(() => _incoming.removeWhere((entry) => entry.path == item.path)),
@@ -486,7 +721,7 @@ class _VaultHomeState extends State<VaultHome> {
                       ]))),
           const SizedBox(height: 12),
           const Text(
-              'Safety: the app only reads the selected file. It does not delete, move, or overwrite files on the phone. Uploads use resumable chunks and SHA-256 verification.',
+              'Safety: the app never moves or deletes phone originals. Server folders are selected from the server allowlist; arbitrary filesystem paths are not accepted. Uploads use resumable chunks and SHA-256 verification.',
               style: TextStyle(fontSize: 13))
         ]));
   }

@@ -47,3 +47,17 @@ Non-functional requirements:
 - Background clipboard monitoring is explicitly out of scope.
 - Multi-server routing requires per-server device identity and credentials stored using Android Keystore, plus an explicit server selector.
 - Destination folder selection MUST use server-defined destination IDs/allowlists; the client MUST NOT submit arbitrary filesystem paths.
+
+
+## Multi-server profiles and destination routing (2026-12-08)
+
+- The client MUST support multiple independently paired servers.
+- Each server profile MUST bind stable server ID, stored endpoint and the device ID issued by that server.
+- Each server bearer token MUST be stored separately and encrypted using Android Keystore; tokens MUST NOT be stored in SharedPreferences as plaintext.
+- Before using a saved profile, the client MUST authenticate and verify both server ID and device ID. Discovery results MUST NOT silently overwrite a trusted endpoint.
+- The client MUST show the user a selectable list of saved destination computers.
+- The server MUST publish a destination allowlist with stable IDs and display labels.
+- Upload requests MUST select a server-defined destination ID, never a client-supplied filesystem path.
+- Destination paths MUST remain beneath the configured server storage root after canonicalization.
+- Deduplication MUST be destination-scoped so sending to a second folder is not skipped because the same bytes exist elsewhere.
+- Existing uploads without destination IDs MUST migrate to the legacy device destination.

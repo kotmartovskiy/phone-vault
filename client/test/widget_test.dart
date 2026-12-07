@@ -10,7 +10,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('Safety:'), findsOneWidget);
     expect(find.text('Connect'), findsOneWidget);
-    expect(find.text('Pair'), findsOneWidget);
+    expect(find.text('Pair new server'), findsOneWidget);
     expect(find.text('Add clipboard contents'), findsOneWidget);
   });
 

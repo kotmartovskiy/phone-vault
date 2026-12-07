@@ -201,3 +201,115 @@ def test_incomplete_upload_cannot_be_completed(tmp_path, monkeypatch):
     completed = client.post(f"/api/v1/uploads/{upload['upload_id']}/complete", headers=auth)
     assert completed.status_code == 409
 
+
+
+def test_destination_list_and_upload_to_configured_folder(tmp_path, monkeypatch):
+    import app.main as m
+    monkeypatch.setattr(m, "ROOT", tmp_path)
+    monkeypatch.setattr(m, "STORAGE", tmp_path / "storage")
+    monkeypatch.setattr(m, "DB_PATH", tmp_path / "db.sqlite3")
+    monkeypatch.setenv("PHONE_VAULT_DESTINATIONS", '{"work":{"name":"Work files","path":"Work"}}')
+    m.init_db()
+    device = client.post("/api/v1/devices/pair", json={"name": "destination-test"}).json()
+    auth = {"authorization": f"Bearer {device['token']}", "X-Device-ID": device["device_id"]}
+
+    destinations = client.get("/api/v1/destinations", headers=auth)
+    assert destinations.status_code == 200
+    assert {item["id"]: item["name"] for item in destinations.json()["items"]} == {
+        "device": "Device inbox", "work": "Work files"
+    }
+
+    payload = b"save this in the configured Work directory"
+    digest = hashlib.sha256(payload).hexdigest()
+    upload = client.post("/api/v1/uploads/resume", headers=auth, json={
+        "device_id": device["device_id"], "filename": "work.txt",
+        "source_path": "shared-inbox/work.txt", "size": len(payload),
+        "sha256": digest, "mime_type": "text/plain", "destination_id": "work"
+    })
+    assert upload.status_code == 200
+    upload_id = upload.json()["upload_id"]
+    assert client.put(
+        f"/api/v1/uploads/{upload_id}/chunks/0",
+        headers={**auth, "X-Upload-Offset": "0"}, content=payload
+    ).status_code == 200
+    completed = client.post(f"/api/v1/uploads/{upload_id}/complete", headers=auth)
+    assert completed.status_code == 200
+    stored = tmp_path / "storage" / "Work" / "work.txt"
+    assert stored.read_bytes() == payload
+
+    in_work = client.get(
+        f"/api/v1/files/check?sha256={digest}&size={len(payload)}&destination_id=work",
+        headers=auth
+    )
+    in_device = client.get(
+        f"/api/v1/files/check?sha256={digest}&size={len(payload)}&destination_id=device",
+        headers=auth
+    )
+    assert in_work.json()["exists"] is True
+    assert in_device.json()["exists"] is False
+
+
+def test_unknown_destination_is_rejected(tmp_path, monkeypatch):
+    import app.main as m
+    monkeypatch.setattr(m, "ROOT", tmp_path)
+    monkeypatch.setattr(m, "STORAGE", tmp_path / "storage")
+    monkeypatch.setattr(m, "DB_PATH", tmp_path / "db.sqlite3")
+    monkeypatch.setenv("PHONE_VAULT_DESTINATIONS", '{"archive":{"name":"Archive","path":"Archive"}}')
+    m.init_db()
+    device = client.post("/api/v1/devices/pair", json={"name": "bad-destination"}).json()
+    auth = {"authorization": f"Bearer {device['token']}", "X-Device-ID": device["device_id"]}
+    response = client.post("/api/v1/uploads", headers=auth, json={
+        "device_id": device["device_id"], "filename": "bad.bin",
+        "size": 1, "destination_id": "arbitrary-path"
+    })
+    assert response.status_code == 400
+    assert response.json()["detail"] == "unknown destination"
+
+
+def test_destination_configuration_rejects_parent_traversal(tmp_path, monkeypatch):
+    import app.main as m
+    monkeypatch.setattr(m, "STORAGE", tmp_path / "storage")
+    monkeypatch.setenv("PHONE_VAULT_DESTINATIONS", '{"escape":{"name":"Escape","path":"../outside"}}')
+    try:
+        m.configured_destinations()
+    except RuntimeError as error:
+        assert "safe relative path" in str(error)
+    else:
+        raise AssertionError("parent traversal destination must be rejected")
+
+
+def test_existing_database_migrates_to_default_destination(tmp_path, monkeypatch):
+    import sqlite3
+    import app.main as m
+    monkeypatch.setattr(m, "ROOT", tmp_path)
+    monkeypatch.setattr(m, "STORAGE", tmp_path / "storage")
+    monkeypatch.setattr(m, "DB_PATH", tmp_path / "legacy.sqlite3")
+    with sqlite3.connect(m.DB_PATH) as connection:
+        connection.executescript("""
+            CREATE TABLE files(
+                id TEXT PRIMARY KEY, device_id TEXT NOT NULL, original_path TEXT NOT NULL,
+                stored_path TEXT NOT NULL, filename TEXT NOT NULL, size INTEGER NOT NULL,
+                sha256 TEXT NOT NULL, mime_type TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE uploads(
+                id TEXT PRIMARY KEY, device_id TEXT NOT NULL, filename TEXT NOT NULL,
+                source_path TEXT NOT NULL, size INTEGER NOT NULL, expected_sha256 TEXT,
+                mime_type TEXT, received_bytes INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL, temp_path TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            INSERT INTO files(id,device_id,original_path,stored_path,filename,size,sha256)
+            VALUES('legacy-file','phone-1','old/path','old/stored','old.txt',3,'abc');
+            INSERT INTO uploads(id,device_id,filename,source_path,size,status,temp_path)
+            VALUES('legacy-upload','phone-1','old.txt','old/path',3,'uploading','old.part');
+        """)
+    m.init_db()
+    with m.db() as connection:
+        file_row = connection.execute(
+            "SELECT destination_id FROM files WHERE id='legacy-file'"
+        ).fetchone()
+        upload_row = connection.execute(
+            "SELECT destination_id FROM uploads WHERE id='legacy-upload'"
+        ).fetchone()
+    assert file_row["destination_id"] == "device"
+    assert upload_row["destination_id"] == "device"

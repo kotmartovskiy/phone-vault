@@ -1,4 +1,4 @@
-﻿# Phone Vault
+# Phone Vault
 
 Local-first, self-hosted system for transferring, indexing, previewing and organizing files from Android phones to a computer or ARM/Linux single-board computer.
 
