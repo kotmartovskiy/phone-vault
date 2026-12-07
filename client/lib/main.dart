@@ -10,6 +10,27 @@ import 'trusted_server_registry.dart';
 
 void main() => runApp(const PhoneVaultApp());
 
+class _IncomingFile {
+  final String path;
+  final String name;
+  final String mimeType;
+  final int size;
+
+  const _IncomingFile({
+    required this.path,
+    required this.name,
+    required this.mimeType,
+    required this.size,
+  });
+
+  factory _IncomingFile.fromMap(Map<dynamic, dynamic> value) => _IncomingFile(
+        path: value['path'] as String,
+        name: value['name'] as String,
+        mimeType: value['mimeType'] as String? ?? 'application/octet-stream',
+        size: (value['size'] as num?)?.toInt() ?? 0,
+      );
+}
+
 class PhoneVaultApp extends StatelessWidget {
   const PhoneVaultApp({super.key});
   @override
@@ -38,11 +59,136 @@ class _VaultHomeState extends State<VaultHome> {
   bool _cancelRequested = false;
   SharedPreferences? _prefs;
   static const _secure = MethodChannel('phone_vault/secure_storage');
+  static const _share = MethodChannel('phone_vault/share_intake');
+  final List<_IncomingFile> _incoming = [];
 
   @override
   void initState() {
     super.initState();
+    _share.setMethodCallHandler((call) async {
+      if (call.method == 'incomingItems') _addIncomingItems(call.arguments);
+    });
     _loadSaved();
+  }
+
+  void _addIncomingItems(dynamic payload) {
+    if (payload is! List) return;
+    final items = <_IncomingFile>[];
+    for (final raw in payload) {
+      if (raw is Map) {
+        try { items.add(_IncomingFile.fromMap(raw)); } catch (_) {}
+      }
+    }
+    if (items.isEmpty || !mounted) return;
+    setState(() {
+      for (final item in items) {
+        if (!_incoming.any((existing) => existing.path == item.path)) _incoming.add(item);
+      }
+    });
+  }
+
+  Future<void> _loadPendingShares() async {
+    try {
+      final items = await _share.invokeMethod<List<dynamic>>('takePendingItems');
+      _addIncomingItems(items);
+    } on PlatformException {
+      // The share bridge is Android-only.
+    } on MissingPluginException {
+      // Other Flutter targets remain usable.
+    }
+  }
+
+  Future<void> _pasteClipboard() async {
+    try {
+      final items = await _share.invokeMethod<List<dynamic>>('readClipboard');
+      _addIncomingItems(items);
+      if (items != null && items.isNotEmpty) {
+        setState(() => _status = 'Clipboard content added to incoming files');
+        return;
+      }
+    } on PlatformException catch (error) {
+      setState(() => _status = 'Clipboard error: ${error.message}');
+      return;
+    } on MissingPluginException {
+      // Fall back to Flutter's text clipboard API.
+    }
+
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = data?.text;
+    if (text == null || text.isEmpty) {
+      setState(() => _status = 'Clipboard does not contain text or a supported file');
+      return;
+    }
+    final file = File(
+        '${Directory.systemTemp.path}/phone-vault-clipboard-${DateTime.now().microsecondsSinceEpoch}.txt');
+    await file.writeAsString(text, flush: true);
+    _addIncomingItems([
+      {'path': file.path, 'name': 'clipboard.txt', 'mimeType': 'text/plain', 'size': await file.length()}
+    ]);
+    setState(() => _status = 'Clipboard text added');
+  }
+
+  Future<void> _uploadIncoming() async {
+    final client = _client;
+    final deviceId = _deviceId;
+    if (client == null || deviceId == null) {
+      setState(() => _status = 'Connect and pair with a server first');
+      return;
+    }
+    if (_incoming.isEmpty) return;
+    final batch = List<_IncomingFile>.from(_incoming);
+    _cancelRequested = false;
+    setState(() {
+      _busy = true;
+      _progress = 0;
+      _status = 'Uploading ${batch.length} incoming item(s)...';
+    });
+    var completed = 0;
+    try {
+      for (final item in batch) {
+        if (_cancelRequested) break;
+        final file = File(item.path);
+        if (!await file.exists()) {
+          setState(() => _status = 'Missing staged file: ${item.name}');
+          continue;
+        }
+        final digest = await _sha256(file);
+        if (_cancelRequested) break;
+        if (!await client.hasStoredFile(sha256: digest, size: await file.length())) {
+          await client.uploadFile(
+            deviceId: deviceId,
+            file: file,
+            sha256: digest,
+            mimeType: item.mimeType,
+            onProgress: (sent, total) {
+              if (mounted) setState(() => _progress = total == 0 ? 1 : sent / total);
+            },
+            isCancelled: () => _cancelRequested,
+          );
+          if (_cancelRequested) break;
+        }
+        await file.delete();
+        if (mounted) {
+          setState(() {
+            _incoming.removeWhere((entry) => entry.path == item.path);
+            _status = 'Received: ${item.name}';
+          });
+        }
+        completed++;
+      }
+      if (!_cancelRequested && mounted) {
+        setState(() {
+          _progress = 1;
+          _status = 'Uploaded $completed of ${batch.length} incoming item(s)';
+        });
+      } else if (mounted) {
+        setState(() => _status = 'Upload interrupted; remaining items are retained');
+      }
+    } catch (error) {
+      if (mounted) setState(() => _status = 'Incoming upload error: $error');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Future<void> _loadSaved() async {
@@ -159,6 +305,7 @@ class _VaultHomeState extends State<VaultHome> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+    await _loadPendingShares();
   }
 
   Future<String> _sha256(File file) async {
@@ -272,6 +419,45 @@ class _VaultHomeState extends State<VaultHome> {
               icon: const Icon(Icons.upload_file),
               label: const Text('Select file and upload'),
             ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: _busy ? null : _pasteClipboard,
+            icon: const Icon(Icons.content_paste),
+            label: const Text('Add clipboard contents'),
+          ),
+          if (_incoming.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Incoming items (${_incoming.length})',
+                        style: Theme.of(context).textTheme.titleMedium),
+                    for (final item in _incoming)
+                      ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.attach_file),
+                        title: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                        subtitle: Text('${item.mimeType} • ${item.size} bytes'),
+                        trailing: IconButton(
+                          tooltip: 'Remove from incoming list',
+                          onPressed: _busy ? null : () => setState(() => _incoming.removeWhere((entry) => entry.path == item.path)),
+                          icon: const Icon(Icons.close),
+                        ),
+                      ),
+                    FilledButton.icon(
+                      onPressed: _busy ? null : _uploadIncoming,
+                      icon: const Icon(Icons.cloud_upload_outlined),
+                      label: Text('Upload ${_incoming.length} incoming item(s)'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
           const SizedBox(height: 20),
           Card(
               child: Padding(

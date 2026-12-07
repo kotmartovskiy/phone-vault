@@ -8,6 +8,7 @@ Local-first, self-hosted system for transferring, indexing, previewing and organ
 - Cross-platform Flutter client for Windows, Linux/ARM64 and Android.
 - Self-hosted server for PC/SBC.
 - Automatic and manual transfer modes.
+- Manual Android Sharesheet intake for shared files, photos, text and clipboard content.
 - Resumable, chunked uploads.
 - File integrity verification and deduplication.
 - Local metadata index with fast filtering.

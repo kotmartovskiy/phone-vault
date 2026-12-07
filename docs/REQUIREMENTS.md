@@ -35,3 +35,15 @@ Non-functional requirements:
 - Recoverable after process restart and power interruption.
 - Large files are streamed/chunked rather than loaded into memory.
 - API versioning from the first public protocol.
+
+
+## Manual Android intake (2026-12-08)
+
+- The Android app MUST appear as a target for single and multiple shared files, photos and text where the source app exposes a content URI or text payload.
+- The app MUST copy granted shared content into app-private staging before upload; it MUST NOT move or delete the source.
+- The app MUST support foreground, user-triggered clipboard capture for text and URI-backed content exposed by Android.
+- Sharing or clipboard capture MUST NOT trigger an upload without an explicit user action.
+- Interrupted transfers MUST retain the staged copy for retry; staged copies may be deleted only after confirmed completion or confirmed server-side deduplication.
+- Background clipboard monitoring is explicitly out of scope.
+- Multi-server routing requires per-server device identity and credentials stored using Android Keystore, plus an explicit server selector.
+- Destination folder selection MUST use server-defined destination IDs/allowlists; the client MUST NOT submit arbitrary filesystem paths.

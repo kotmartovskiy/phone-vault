@@ -142,3 +142,22 @@ Build the persistent transfer queue and sync-policy layer as a platform-neutral 
 
 ### Next engineering step
 Add a platform adapter boundary for network/server discovery and Android background execution. Keep the queue, policy and transfer manager platform-neutral; only then connect automatic sync to a trusted paired server. Real-phone testing remains deferred.
+
+
+## Incremental implementation — 2026-12-08
+
+### Android share intake
+- [x] Add Android Sharesheet handlers for ACTION_SEND and ACTION_SEND_MULTIPLE.
+- [x] Stage shared content URIs and shared text in app-private storage.
+- [x] Add foreground clipboard capture for text and URI-backed clipboard items.
+- [x] Add incoming-items review and explicit upload action in Flutter.
+- [x] Reuse existing resumable chunk upload and SHA-256 deduplication/verification.
+- [ ] Validate actual Sharesheet behavior, URI grants, clipboard images and multi-file sharing on the Android emulator and a physical phone.
+
+### Multi-destination follow-up
+- [ ] Store per-server device IDs and tokens securely using Android Keystore.
+- [ ] Add a server profile selector and support one incoming batch to one or multiple selected servers.
+- [ ] Add server-defined destination IDs and a folder picker; never accept arbitrary client filesystem paths.
+- [ ] Add transfer history and per-destination results for multi-server batches.
+
+Current limitation: this increment uploads to the currently active paired server and that server's existing per-device storage location. Multi-server routing and named destination folders remain unimplemented.
