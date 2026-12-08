@@ -47,3 +47,8 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+
+dependencies {
+    implementation(project(":lan_discovery_agent"))
+}

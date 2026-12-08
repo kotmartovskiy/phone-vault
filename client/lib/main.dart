@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'phone_vault_client.dart';
+import 'lan_discovery_agent.dart';
 import 'file_explorer.dart';
 import 'native_file_index.dart';
 import 'trusted_server_registry.dart';
@@ -87,6 +88,14 @@ class _VaultHomeState extends State<VaultHome> {
   Future<void> _manifestSave = Future<void>.value();
   static const _share = MethodChannel('phone_vault/share_intake');
   final List<_IncomingFile> _incoming = [];
+  final LanDiscoveryAgent _lanAgent = LanDiscoveryAgent();
+  bool _lanAgentEnabled = false;
+  String _lanAgentState = 'Loading agent status...';
+  String _lanAgentUuid = '';
+  String _lanAgentIp = '';
+  int _lanAgentPeers = 0;
+  String _lanAgentCoordinator = '';
+
   List<TrustedServer> _servers = [];
   String? _selectedServerId;
   String? _pendingServerId;
@@ -139,9 +148,51 @@ class _VaultHomeState extends State<VaultHome> {
   void initState() {
     super.initState();
     _share.setMethodCallHandler((call) async {
-      if (call.method == 'incomingItems') await _addIncomingItems(call.arguments);
+      if (call.method == 'incomingItems') {
+        await _addIncomingItems(call.arguments);
+      }
     });
     _loadSaved();
+    _refreshLanAgent();
+  }
+
+  Future<void> _refreshLanAgent() async {
+    try {
+      final status = await _lanAgent.status();
+      if (!mounted) return;
+      setState(() {
+        _lanAgentEnabled = status.enabled;
+        _lanAgentState = status.lastStatus;
+        _lanAgentUuid = status.agentUuid;
+        _lanAgentIp = status.lastIp;
+        _lanAgentPeers = status.peerCount;
+        _lanAgentCoordinator = status.coordinatorName;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _lanAgentState = 'Android agent unavailable: $error');
+    }
+  }
+
+  Future<void> _setLanAgent(bool enabled) async {
+    try {
+      final status = enabled
+          ? await _lanAgent.start(
+              name: _name.text.trim().isEmpty ? 'Phone' : _name.text.trim())
+          : await _lanAgent.stop();
+      if (!mounted) return;
+      setState(() {
+        _lanAgentEnabled = status.enabled;
+        _lanAgentState = status.lastStatus;
+        _lanAgentUuid = status.agentUuid;
+        _lanAgentIp = status.lastIp;
+        _lanAgentPeers = status.peerCount;
+        _lanAgentCoordinator = status.coordinatorName;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _lanAgentState = 'Agent control error: $error');
+    }
   }
 
   Future<void> _addIncomingItems(dynamic payload) async {
@@ -1213,7 +1264,42 @@ class _VaultHomeState extends State<VaultHome> {
           const SizedBox(height: 12),
           const Text(
               'Safety: the app never moves or deletes phone originals. Server folders are selected from the server allowlist; arbitrary filesystem paths are not accepted. Uploads use resumable chunks and SHA-256 verification.',
-              style: TextStyle(fontSize: 13))
+              style: TextStyle(fontSize: 13)),
+          const SizedBox(height: 12),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text('LAN Discovery resident agent',
+                            style: TextStyle(fontWeight: FontWeight.w600)),
+                      ),
+                      Switch(
+                        value: _lanAgentEnabled,
+                        onChanged: _setLanAgent,
+                      ),
+                    ],
+                  ),
+                  Text('State: $_lanAgentState'),
+                  if (_lanAgentIp.isNotEmpty) Text('LAN IP: $_lanAgentIp'),
+                  if (_lanAgentUuid.isNotEmpty)
+                    Text('UUID: $_lanAgentUuid',
+                        style: Theme.of(context).textTheme.bodySmall),
+                  Text(
+                      'Peers: $_lanAgentPeers | Coordinator: ${_lanAgentCoordinator.isEmpty ? "unknown" : _lanAgentCoordinator}'),
+                  const Text(
+                    'Battery-conscious WorkManager heartbeat: about every 15 minutes. Android may defer background work.',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
         ]));
   }
 }

@@ -1,5 +1,7 @@
 package com.kotmartovskiy.phone_vault_client
 
+import com.kotmartovskiy.lan_discovery_agent.LanDiscoveryAgent
+
 import android.Manifest
 import android.content.ClipboardManager
 import android.content.Intent
@@ -43,6 +45,23 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
+        LanDiscoveryAgent.ensureStarted(this, Build.MODEL, listOf("192.168.3.0/24"))
+        MethodChannel(engine.dartExecutor.binaryMessenger, "lan_discovery_agent").setMethodCallHandler { call, result ->
+            try {
+                when (call.method) {
+                    "status" -> result.success(LanDiscoveryAgent.status(this))
+                    "start" -> {
+                        val name = call.argument<String>("name") ?: Build.MODEL
+                        val subnets = call.argument<List<String>>("allowedSubnets") ?: listOf("192.168.3.0/24")
+                        result.success(LanDiscoveryAgent.start(this, name, subnets))
+                    }
+                    "stop" -> result.success(LanDiscoveryAgent.stop(this))
+                    else -> result.notImplemented()
+                }
+            } catch (e: Exception) {
+                result.error("LAN_DISCOVERY_AGENT", e.message, null)
+            }
+        }
         shareChannel = MethodChannel(engine.dartExecutor.binaryMessenger, "phone_vault/share_intake").also { channel ->
             channel.setMethodCallHandler { call, result ->
                 when (call.method) {

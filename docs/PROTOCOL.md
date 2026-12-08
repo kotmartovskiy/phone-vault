@@ -31,3 +31,17 @@ This document will become the canonical protocol contract before Phase 1 impleme
 - All files in the same transfer batch are stored in that subdirectory. A different transfer creates a different directory.
 - Resumable upload and deduplication are scoped to the batch as well as the destination. The Android client persists per-staged-file batch associations so interrupted batches keep their folder after app restart.
 - Legacy API clients that omit batch_id retain the pre-batch destination behavior.
+
+
+## LAN Discovery heartbeat
+
+The Android resident module uses the separate LAN Discovery agent protocol, not the Phone Vault upload/session protocol:
+
+- UDP beacon: port 37654.
+- Heartbeat: unauthenticated HTTP POST /v1/heartbeat to coordinator-capable peers on TCP 8766.
+- Device identity: stable app-private UUID; IP is a current address, not identity.
+- Android cadence: 900 seconds; server OFFLINE threshold is at least 2700 seconds.
+- Android advertises coordinator_capable=false in this release and does not host the coordinator API.
+- Traffic is restricted to the configured home subnet; no TLS or shared credential is used.
+
+See [LAN Discovery Android agent](LAN_DISCOVERY_AGENT.md) for the runtime and power-management constraints.
