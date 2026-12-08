@@ -6,12 +6,14 @@ class TrustedServer {
   final String serverId;
   final Uri endpoint;
   final String? displayName;
+  final String? deviceId;
   final DateTime trustedAt;
 
   const TrustedServer({
     required this.serverId,
     required this.endpoint,
     this.displayName,
+    this.deviceId,
     required this.trustedAt,
   });
 
@@ -19,6 +21,7 @@ class TrustedServer {
         'server_id': serverId,
         'endpoint': endpoint.toString(),
         if (displayName != null) 'display_name': displayName,
+        if (deviceId != null) 'device_id': deviceId,
         'trusted_at': trustedAt.toIso8601String(),
       };
 
@@ -35,6 +38,7 @@ class TrustedServer {
       serverId: id,
       endpoint: Uri.parse(endpoint),
       displayName: json['display_name'] is String ? json['display_name'] as String : null,
+      deviceId: json['device_id'] is String ? json['device_id'] as String : null,
       trustedAt: DateTime.parse(trustedAt),
     );
   }

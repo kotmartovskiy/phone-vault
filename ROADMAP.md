@@ -1,4 +1,4 @@
-﻿# Roadmap
+# Roadmap
 
 ## Phase 0 — Foundation
 - [x] Create repository.
@@ -142,3 +142,61 @@ Build the persistent transfer queue and sync-policy layer as a platform-neutral 
 
 ### Next engineering step
 Add a platform adapter boundary for network/server discovery and Android background execution. Keep the queue, policy and transfer manager platform-neutral; only then connect automatic sync to a trusted paired server. Real-phone testing remains deferred.
+
+
+## Incremental implementation — 2026-12-08
+
+### Android share intake
+- [x] Add Android Sharesheet handlers for ACTION_SEND and ACTION_SEND_MULTIPLE.
+- [x] Stage shared content URIs and shared text in app-private storage.
+- [x] Add foreground clipboard capture for text and URI-backed clipboard items.
+- [x] Add incoming-items review and explicit upload action in Flutter.
+- [x] Reuse existing resumable chunk upload and SHA-256 deduplication/verification.
+- [ ] Validate actual Sharesheet behavior, URI grants, clipboard images and multi-file sharing on the Android emulator and a physical phone.
+
+### Multi-destination follow-up
+- [ ] Store per-server device IDs and tokens securely using Android Keystore.
+- [ ] Add a server profile selector and support one incoming batch to one or multiple selected servers.
+- [ ] Add server-defined destination IDs and a folder picker; never accept arbitrary client filesystem paths.
+- [ ] Add transfer history and per-destination results for multi-server batches.
+
+Current limitation: this increment uploads to the currently active paired server and that server's existing per-device storage location. Multi-server routing and named destination folders remain unimplemented.
+
+
+## Multi-server routing increment — 2026-12-08
+
+- [x] Add per-server encrypted token slots backed by Android Keystore.
+- [x] Persist server ID, endpoint and paired device ID in separate trusted profiles.
+- [x] Verify authenticated server and device identity when selecting a saved computer.
+- [x] Migrate first-release single-server credentials into the per-server profile format.
+- [x] Add server-defined destination IDs and labels.
+- [x] Add destination selection to the Android upload UI.
+- [x] Route resumable uploads and deduplication to the selected destination.
+- [x] Migrate existing database rows to the legacy device destination.
+- [x] Add server allowlist, path traversal and destination-scoped deduplication tests.
+- [ ] Configure named destination folders on each actual computer and validate them against its real filesystem.
+- [x] Add multi-select fan-out to several computers in one action, with independent results and retry state.
+- [ ] Validate pairing and switching among at least two live servers on a physical Android device.
+
+Configuration note: each server administrator must set PHONE_VAULT_DESTINATIONS to the relative folders they explicitly want to expose. The Android app cannot browse arbitrary remote filesystem paths.
+
+### Multi-computer batch delivery — implementation increment
+- [x] Select multiple saved computers in one incoming-batch workflow.
+- [x] Re-verify server ID and paired device ID independently for every target before upload.
+- [x] Select an independent allowlisted destination folder for every target.
+- [x] Track per-target progress and partial/failure results.
+- [x] Retain staged files until every selected target has completed; retry completed targets via destination-scoped deduplication.
+- [x] Persist staged incoming-file metadata and restore still-existing files after app process restart.
+- [x] Verify Android emulator fan-out to two independent live server instances, including per-server destinations.
+- [x] Verify partial failure retains staged files and completed-target state is recoverable through server-side deduplication after restart.
+- [ ] Verify fan-out on a physical Android phone.
+
+Current validation boundary: Android emulator fan-out was exercised against two isolated live FastAPI instances on Lenovo. Distinct shared text files reached both configured destinations; stopping one target produced an independent failure while the other completed. A process-restart test exposed loss of the staged incoming list; this was fixed by persisting and restoring the staged-file manifest. Physical Android validation remains outstanding.
+
+### Timestamped transfer directories
+- [x] Create one server-side timestamped subfolder per transfer batch and destination.
+- [x] Keep all files from one batch together; create a separate folder for a later batch.
+- [x] Scope resumable uploads and deduplication to the batch.
+- [x] Persist batch associations on Android so retries after app restart retain the original folder.
+- [x] Preserve legacy API behavior for clients that omit batch_id.
+- [ ] Verify on two live target computers and a physical Android device.

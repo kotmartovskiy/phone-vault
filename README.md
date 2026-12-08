@@ -1,4 +1,4 @@
-﻿# Phone Vault
+# Phone Vault
 
 Local-first, self-hosted system for transferring, indexing, previewing and organizing files from Android phones to a computer or ARM/Linux single-board computer.
 
@@ -8,6 +8,7 @@ Local-first, self-hosted system for transferring, indexing, previewing and organ
 - Cross-platform Flutter client for Windows, Linux/ARM64 and Android.
 - Self-hosted server for PC/SBC.
 - Automatic and manual transfer modes.
+- Manual Android Sharesheet intake for shared files, photos, text and clipboard content.
 - Resumable, chunked uploads.
 - File integrity verification and deduplication.
 - Local metadata index with fast filtering.
@@ -88,3 +89,13 @@ Android -> LAN -> server -> indexed file
 ## License
 
 License has not been selected yet.
+
+## Multi-computer delivery
+
+The Android client can select several previously paired computers for one incoming batch. Each target is re-authenticated against its saved server ID and device ID before transfer. Every computer has its own server-defined destination folder selection, upload progress and result.
+
+The same staged file is uploaded independently to each selected target. A failed target does not prevent delivery to the others; the staged copy remains on the phone until every selected target has acknowledged the file. Retrying reuses resumable upload state and destination-scoped SHA-256 deduplication, so already completed targets are not sent the bytes again. Phone originals are never deleted.
+
+### Timestamped folders for incoming transfers
+
+Each new send creates a dedicated subfolder inside the chosen destination on the receiving computer. The name uses the receiver's local time, for example 2026-12-08_22-41-03_a1b2c3d4. All files sent together to that computer and destination land in the same folder. A later send gets a new folder. The Android client persists both the batch identity and a manifest of staged file metadata. After an app restart it verifies that staged files still exist, restores them to the incoming list, and resumes into the original folder. A staged copy is removed only after every selected target has confirmed delivery.

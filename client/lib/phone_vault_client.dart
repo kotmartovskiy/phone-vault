@@ -24,9 +24,12 @@ class ServerSession {
     final serverId = json['server_id'];
     final version = json['version'];
     final deviceId = json['device_id'];
-    if (serverId is! String || serverId.isEmpty ||
-        version is! String || version.isEmpty ||
-        deviceId is! String || deviceId.isEmpty) {
+    if (serverId is! String ||
+        serverId.isEmpty ||
+        version is! String ||
+        version.isEmpty ||
+        deviceId is! String ||
+        deviceId.isEmpty) {
       throw const FormatException('Invalid server session');
     }
     return ServerSession(
@@ -34,6 +37,36 @@ class ServerSession {
       version: version,
       deviceId: deviceId,
     );
+  }
+}
+
+class ServerIdentityInfo {
+  final String serverId;
+  final String version;
+  const ServerIdentityInfo({required this.serverId, required this.version});
+
+  factory ServerIdentityInfo.fromJson(Map<String, dynamic> json) {
+    final id = json['server_id'];
+    final version = json['version'];
+    if (id is! String || id.isEmpty || version is! String || version.isEmpty) {
+      throw const FormatException('Invalid server identity');
+    }
+    return ServerIdentityInfo(serverId: id, version: version);
+  }
+}
+
+class ServerDestination {
+  final String id;
+  final String name;
+  const ServerDestination({required this.id, required this.name});
+
+  factory ServerDestination.fromJson(Map<String, dynamic> json) {
+    final id = json['id'];
+    final name = json['name'];
+    if (id is! String || id.isEmpty || name is! String || name.isEmpty) {
+      throw const FormatException('Invalid server destination');
+    }
+    return ServerDestination(id: id, name: name);
   }
 }
 
@@ -104,6 +137,25 @@ class PhoneVaultClient {
         serverId: j['server_id'] as String?);
   }
 
+  Future<ServerIdentityInfo> identity() async {
+    final response = await _http.get(_uri('api/v1/identity'));
+    _expect(response, 200);
+    return ServerIdentityInfo.fromJson(jsonDecode(response.body));
+  }
+
+  Future<List<ServerDestination>> destinations() async {
+    final response =
+        await _http.get(_uri('api/v1/destinations'), headers: _headers());
+    _expect(response, 200);
+    final items = jsonDecode(response.body)['items'];
+    if (items is! List) throw const FormatException('Invalid destination list');
+    return items
+        .whereType<Map>()
+        .map((item) =>
+            ServerDestination.fromJson(Map<String, dynamic>.from(item)))
+        .toList(growable: false);
+  }
+
   Future<ServerSession> session() async {
     final response = await _http.get(
       _uri('api/v1/session'),
@@ -114,9 +166,16 @@ class PhoneVaultClient {
   }
 
   Future<bool> hasStoredFile(
-      {required String sha256, required int size}) async {
-    final query =
-        Uri(queryParameters: {'sha256': sha256, 'size': '$size'}).query;
+      {required String sha256,
+      required int size,
+      String destinationId = 'device',
+      String? batchId}) async {
+    final query = Uri(queryParameters: {
+      'sha256': sha256,
+      'size': '$size',
+      'destination_id': destinationId,
+      if (batchId != null) 'batch_id': batchId,
+    }).query;
     final response =
         await _http.get(_uri('api/v1/files/check?$query'), headers: _headers());
     _expect(response, 200);
@@ -129,13 +188,17 @@ class PhoneVaultClient {
       required int size,
       String sourcePath = '',
       required String sha256,
-      String? mimeType}) async {
+      String? mimeType,
+      String destinationId = 'device',
+      String? batchId}) async {
     final body = <String, dynamic>{
       'device_id': deviceId,
       'filename': filename,
       'source_path': sourcePath,
       'size': size,
       'sha256': sha256,
+      'destination_id': destinationId,
+      if (batchId != null) 'batch_id': batchId,
       if (mimeType != null) 'mime_type': mimeType
     };
     final response = await _http.post(_uri('api/v1/uploads/resume'),
@@ -183,6 +246,8 @@ class PhoneVaultClient {
       required File file,
       required String sha256,
       String? mimeType,
+      String destinationId = 'device',
+      String? batchId,
       void Function(int sent, int total)? onProgress,
       bool Function()? isCancelled}) async {
     final length = await file.length();
@@ -192,7 +257,9 @@ class PhoneVaultClient {
         sourcePath: file.path,
         size: length,
         sha256: sha256,
-        mimeType: mimeType);
+        mimeType: mimeType,
+        destinationId: destinationId,
+        batchId: batchId);
     var offset = info.receivedBytes;
     if (offset > length) {
       throw StateError('Server offset exceeds local file size');
@@ -231,6 +298,7 @@ class PhoneVaultClient {
   void close() {
     if (_ownsHttp) _http.close();
   }
+
   static void _expect(http.Response response, int expected) {
     if (response.statusCode != expected) {
       throw HttpException(

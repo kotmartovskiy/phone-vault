@@ -123,3 +123,9 @@ The server must never trust client-provided destination paths, MIME types, filen
 All paths are canonicalized and constrained to configured roots.
 
 Destructive actions are separate from backup ingestion.
+
+## Android share intake
+
+The Android client accepts explicit ACTION_SEND/ACTION_SEND_MULTIPLE shares and foreground clipboard capture. Native Android code copies granted content URIs and shared text into an app-private staging directory. Flutter presents the staged items and reuses the existing resumable upload protocol. Sharing alone never starts an upload; the user confirms the batch. Staged copies are removed only after a confirmed upload or duplicate check.
+
+Multi-server credentials and named destination folders are not part of this increment. They require explicit per-server trust/credential profiles and server-owned destination IDs rather than arbitrary client filesystem paths.

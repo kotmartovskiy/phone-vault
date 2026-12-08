@@ -1,8 +1,10 @@
-[Reading 178 lines from start (total: 178 lines, 0 remaining)]
-
 package com.kotmartovskiy.phone_vault_client
 
 import android.Manifest
+import android.content.ClipboardManager
+import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
@@ -16,6 +18,8 @@ import java.nio.charset.StandardCharsets
 import java.security.KeyStore
 import android.util.Base64
 import java.util.Locale
+import java.security.MessageDigest
+import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -26,6 +30,8 @@ class MainActivity : FlutterActivity() {
     private val permissionRequestCode = 4107
     private val secureChannel = "phone_vault/secure_storage"
     private val keyAlias = "phone_vault_token_key"
+    private var shareChannel: MethodChannel? = null
+    private val pendingSharedItems = mutableListOf<Map<String, Any>>()
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
@@ -37,6 +43,25 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
+        shareChannel = MethodChannel(engine.dartExecutor.binaryMessenger, "phone_vault/share_intake").also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "takePendingItems" -> {
+                        val items = synchronized(pendingSharedItems) {
+                            pendingSharedItems.toList().also { pendingSharedItems.clear() }
+                        }
+                        result.success(items)
+                    }
+                    "readClipboard" -> try {
+                        result.success(readClipboardItems())
+                    } catch (e: Exception) {
+                        result.error("CLIPBOARD", e.message, null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
+        captureShareIntent(intent)
         MethodChannel(engine.dartExecutor.binaryMessenger, "phone_vault/file_index").setMethodCallHandler { call, result ->
             if (call.method == "requestPermission") {
                 val permissions = if (Build.VERSION.SDK_INT >= 33) {
@@ -106,12 +131,116 @@ class MainActivity : FlutterActivity() {
                         getPreferences(MODE_PRIVATE).edit().remove("secure_token").apply()
                         result.success(true)
                     }
+                    "writeServerToken" -> {
+                        val serverId = call.argument<String>("serverId")
+                        val token = call.argument<String>("token")
+                        require(!serverId.isNullOrBlank() && !token.isNullOrBlank()) { "serverId/token is empty" }
+                        writeEncryptedToken(serverTokenKey(serverId), token)
+                        result.success(true)
+                    }
+                    "readServerToken" -> {
+                        val serverId = call.argument<String>("serverId")
+                        require(!serverId.isNullOrBlank()) { "serverId is empty" }
+                        result.success(readEncryptedToken(serverTokenKey(serverId)))
+                    }
+                    "deleteServerToken" -> {
+                        val serverId = call.argument<String>("serverId")
+                        require(!serverId.isNullOrBlank()) { "serverId is empty" }
+                        getPreferences(MODE_PRIVATE).edit().remove(serverTokenKey(serverId)).apply()
+                        result.success(true)
+                    }
                     else -> result.notImplemented()
                 }
             } catch (e: Exception) {
                 result.error("SECURE_STORAGE", e.message, null)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureShareIntent(intent)
+    }
+
+    private fun captureShareIntent(source: Intent?) {
+        if (source == null || (source.action != Intent.ACTION_SEND &&
+                source.action != Intent.ACTION_SEND_MULTIPLE)) return
+        val uris = mutableListOf<Uri>()
+        try {
+            if (source.action == Intent.ACTION_SEND) {
+                source.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris.add(it) }
+            } else {
+                source.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris.addAll(it) }
+            }
+        } catch (_: Exception) {}
+        source.clipData?.let { clip ->
+            for (index in 0 until clip.itemCount) clip.getItemAt(index).uri?.let { uris.add(it) }
+        }
+        val added = mutableListOf<Map<String, Any>>()
+        for (uri in uris.distinctBy { it.toString() }) {
+            try { copySharedUri(uri, source.type)?.let { added.add(it) } } catch (_: Exception) {}
+        }
+        val text = source.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+        if (!text.isNullOrBlank()) {
+            try { added.add(saveSharedText(text)) } catch (_: Exception) {}
+        }
+        if (added.isNotEmpty()) {
+            synchronized(pendingSharedItems) { pendingSharedItems.addAll(added) }
+            shareChannel?.invokeMethod("incomingItems", added)
+        }
+    }
+
+    private fun readClipboardItems(): List<Map<String, Any>> {
+        val manager = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        val clip = manager.primaryClip ?: return emptyList()
+        val added = mutableListOf<Map<String, Any>>()
+        for (index in 0 until clip.itemCount) {
+            val item = clip.getItemAt(index)
+            item.uri?.let { uri ->
+                try { copySharedUri(uri, null)?.let { added.add(it) } } catch (_: Exception) {}
+            }
+            val text = item.text?.toString() ?: item.htmlText
+            if (!text.isNullOrBlank()) {
+                try { added.add(saveSharedText(text)) } catch (_: Exception) {}
+            }
+        }
+        return added
+    }
+
+    private fun sharedInbox(): File = File(filesDir, "shared-inbox").apply { mkdirs() }
+
+    private fun safeSharedName(value: String): String {
+        val cleaned = value.substringAfterLast('/').substringAfterLast('\\')
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_").trim()
+        return cleaned.ifEmpty { "shared-file" }.take(180)
+    }
+
+    private fun saveSharedText(text: String): Map<String, Any> {
+        val name = "clipboard-${System.currentTimeMillis()}.txt"
+        val file = File(sharedInbox(), "${UUID.randomUUID()}-$name")
+        file.writeText(text, Charsets.UTF_8)
+        return mapOf("path" to file.absolutePath, "name" to name,
+            "mimeType" to "text/plain", "size" to file.length())
+    }
+
+    private fun copySharedUri(uri: Uri, declaredMime: String?): Map<String, Any>? {
+        var displayName = uri.lastPathSegment ?: "shared-file"
+        try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (column >= 0) displayName = cursor.getString(column) ?: displayName
+                }
+            }
+        } catch (_: Exception) {}
+        val name = safeSharedName(displayName)
+        val file = File(sharedInbox(), "${UUID.randomUUID()}-$name")
+        val input = contentResolver.openInputStream(uri) ?: return null
+        input.use { source -> file.outputStream().use { target -> source.copyTo(target) } }
+        return mapOf("path" to file.absolutePath, "name" to name,
+            "mimeType" to (contentResolver.getType(uri) ?: declaredMime ?: "application/octet-stream"),
+            "size" to file.length())
     }
 
     private fun discoverNsd(serviceType: String, timeoutMs: Long, result: MethodChannel.Result) {
@@ -158,6 +287,35 @@ class MainActivity : FlutterActivity() {
             handler.removeCallbacks(finish)
             result.error("NSD", e.message, null)
         }
+    }
+
+    private fun serverTokenKey(serverId: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(serverId.toByteArray(StandardCharsets.UTF_8))
+        return "secure_server_token_" + digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun writeEncryptedToken(preferenceKey: String, token: String) {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, getSharedSecret())
+        val encrypted = Base64.encodeToString(
+            cipher.iv + cipher.doFinal(token.toByteArray(StandardCharsets.UTF_8)),
+            Base64.NO_WRAP
+        )
+        getPreferences(MODE_PRIVATE).edit().putString(preferenceKey, encrypted).apply()
+    }
+
+    private fun readEncryptedToken(preferenceKey: String): String? {
+        val encoded = getPreferences(MODE_PRIVATE).getString(preferenceKey, null) ?: return null
+        val raw = Base64.decode(encoded, Base64.DEFAULT)
+        require(raw.size > 12) { "invalid secure token" }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(
+            Cipher.DECRYPT_MODE,
+            getSharedSecret(),
+            GCMParameterSpec(128, raw.copyOfRange(0, 12))
+        )
+        return cipher.doFinal(raw.copyOfRange(12, raw.size)).toString(StandardCharsets.UTF_8)
     }
 
     private fun getSharedSecret(): SecretKey {
@@ -234,5 +392,3 @@ class MainActivity : FlutterActivity() {
         else -> "application/octet-stream"
     }
 }
-
-[executed on device: Lenovo (398cfb14-e310-4397-bd2d-83bbd22b1d3b)]
