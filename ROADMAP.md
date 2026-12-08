@@ -186,10 +186,12 @@ Configuration note: each server administrator must set PHONE_VAULT_DESTINATIONS 
 - [x] Select an independent allowlisted destination folder for every target.
 - [x] Track per-target progress and partial/failure results.
 - [x] Retain staged files until every selected target has completed; retry completed targets via destination-scoped deduplication.
-- [ ] Verify fan-out end-to-end against two live configured server instances.
-- [ ] Validate fan-out on a physical Android phone.
+- [x] Persist staged incoming-file metadata and restore still-existing files after app process restart.
+- [x] Verify Android emulator fan-out to two independent live server instances, including per-server destinations.
+- [x] Verify partial failure retains staged files and completed-target state is recoverable through server-side deduplication after restart.
+- [ ] Verify fan-out on a physical Android phone.
 
-Current validation boundary: Flutter unit/widget tests and emulator share-intake smoke test pass; live multi-server fan-out still needs two reachable, configured server instances. Completion state is kept in the running client session; after app restart, server-side hash/destination checks prevent re-uploading already finalized files.
+Current validation boundary: Android emulator fan-out was exercised against two isolated live FastAPI instances on Lenovo. Distinct shared text files reached both configured destinations; stopping one target produced an independent failure while the other completed. A process-restart test exposed loss of the staged incoming list; this was fixed by persisting and restoring the staged-file manifest. Physical Android validation remains outstanding.
 
 ### Timestamped transfer directories
 - [x] Create one server-side timestamped subfolder per transfer batch and destination.

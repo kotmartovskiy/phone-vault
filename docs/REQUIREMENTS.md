@@ -63,3 +63,5 @@ Non-functional requirements:
 - Existing uploads without destination IDs MUST migrate to the legacy device destination.
 
 FR-015 Timestamped transfer grouping: each new transfer batch MUST be stored in a dedicated subdirectory beneath the selected destination. The directory name MUST contain the receiving computer's local date and time; all files in that batch MUST share the same directory. Interrupted uploads MUST resume into the same batch directory. A separate transfer MUST receive a separate directory. Legacy files and pre-batch API clients MUST remain accessible.
+
+FR-016 Staged intake recovery: metadata for every app-private staged incoming file MUST be persisted locally. After process restart, the client MUST restore still-existing staged files to the incoming queue, discard stale manifest entries for missing files, and preserve the original per-target batch IDs until all selected targets confirm delivery.

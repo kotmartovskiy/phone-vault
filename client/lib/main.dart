@@ -31,6 +31,13 @@ class _IncomingFile {
         mimeType: value['mimeType'] as String? ?? 'application/octet-stream',
         size: (value['size'] as num?)?.toInt() ?? 0,
       );
+
+  Map<String, dynamic> toMap() => {
+        'path': path,
+        'name': name,
+        'mimeType': mimeType,
+        'size': size,
+      };
 }
 
 class _FanoutTarget {
@@ -76,6 +83,8 @@ class _VaultHomeState extends State<VaultHome> {
   bool _cancelRequested = false;
   SharedPreferences? _prefs;
   static const _secure = MethodChannel('phone_vault/secure_storage');
+  static const _incomingManifestKey = 'phone_vault.incoming.v1';
+  Future<void> _manifestSave = Future<void>.value();
   static const _share = MethodChannel('phone_vault/share_intake');
   final List<_IncomingFile> _incoming = [];
   List<TrustedServer> _servers = [];
@@ -130,12 +139,12 @@ class _VaultHomeState extends State<VaultHome> {
   void initState() {
     super.initState();
     _share.setMethodCallHandler((call) async {
-      if (call.method == 'incomingItems') _addIncomingItems(call.arguments);
+      if (call.method == 'incomingItems') await _addIncomingItems(call.arguments);
     });
     _loadSaved();
   }
 
-  void _addIncomingItems(dynamic payload) {
+  Future<void> _addIncomingItems(dynamic payload) async {
     if (payload is! List) return;
     final items = <_IncomingFile>[];
     for (final raw in payload) {
@@ -153,13 +162,48 @@ class _VaultHomeState extends State<VaultHome> {
         }
       }
     });
+    await _saveIncomingManifest();
+  }
+
+  Future<void> _saveIncomingManifest() {
+    final prefs = _prefs;
+    if (prefs == null) return Future<void>.value();
+    final encoded = jsonEncode(_incoming.map((item) => item.toMap()).toList());
+    _manifestSave = _manifestSave.then(
+      (_) => prefs.setString(_incomingManifestKey, encoded),
+    );
+    return _manifestSave;
   }
 
   Future<void> _loadPendingShares() async {
+    final prefs = _prefs;
+    final manifest = prefs?.getString(_incomingManifestKey);
+    if (manifest != null) {
+      try {
+        final decoded = jsonDecode(manifest);
+        if (decoded is List) {
+          final restored = <Map<String, dynamic>>[];
+          for (final value in decoded) {
+            if (value is! Map) continue;
+            try {
+              final item = _IncomingFile.fromMap(value);
+              final file = File(item.path);
+              if (file.existsSync()) {
+                restored.add({...item.toMap(), 'size': file.lengthSync()});
+              }
+            } catch (_) {}
+          }
+          await _addIncomingItems(restored);
+          await _saveIncomingManifest();
+        }
+      } catch (_) {
+        await prefs?.remove(_incomingManifestKey);
+      }
+    }
     try {
       final items =
           await _share.invokeMethod<List<dynamic>>('takePendingItems');
-      _addIncomingItems(items);
+      await _addIncomingItems(items);
     } on PlatformException {
       // The share bridge is Android-only.
     } on MissingPluginException {
@@ -170,7 +214,7 @@ class _VaultHomeState extends State<VaultHome> {
   Future<void> _pasteClipboard() async {
     try {
       final items = await _share.invokeMethod<List<dynamic>>('readClipboard');
-      _addIncomingItems(items);
+      await _addIncomingItems(items);
       if (items != null && items.isNotEmpty) {
         setState(() => _status = 'Clipboard content added to incoming files');
         return;
@@ -192,7 +236,7 @@ class _VaultHomeState extends State<VaultHome> {
     final file = File(
         '${Directory.systemTemp.path}/phone-vault-clipboard-${DateTime.now().microsecondsSinceEpoch}.txt');
     await file.writeAsString(text, flush: true);
-    _addIncomingItems([
+    await _addIncomingItems([
       {
         'path': file.path,
         'name': 'clipboard.txt',
@@ -254,6 +298,7 @@ class _VaultHomeState extends State<VaultHome> {
             _incoming.removeWhere((entry) => entry.path == item.path);
             _status = 'Received: ${item.name}';
           });
+          await _saveIncomingManifest();
         }
         completed++;
       }
@@ -605,6 +650,7 @@ class _VaultHomeState extends State<VaultHome> {
             }
           }
         }
+        await _saveIncomingManifest();
         if (mounted) {
           setState(() {
             _status = _incoming.isEmpty
@@ -1119,8 +1165,11 @@ class _VaultHomeState extends State<VaultHome> {
                           tooltip: 'Remove from incoming list',
                           onPressed: _busy
                               ? null
-                              : () => setState(() => _incoming.removeWhere(
-                                  (entry) => entry.path == item.path)),
+                              : () async {
+                                  setState(() => _incoming.removeWhere(
+                                      (entry) => entry.path == item.path));
+                                  await _saveIncomingManifest();
+                                },
                           icon: const Icon(Icons.close),
                         ),
                       ),
