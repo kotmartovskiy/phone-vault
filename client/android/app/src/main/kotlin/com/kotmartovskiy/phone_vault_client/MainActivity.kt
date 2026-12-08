@@ -56,6 +56,7 @@ class MainActivity : FlutterActivity() {
                         result.success(LanDiscoveryAgent.start(this, name, subnets))
                     }
                     "stop" -> result.success(LanDiscoveryAgent.stop(this))
+                    "addPeer" -> { val url = call.argument<String>("url") ?: ""; result.success(LanDiscoveryAgent.addPeer(this, url)) }
                     else -> result.notImplemented()
                 }
             } catch (e: Exception) {

@@ -10,6 +10,7 @@ class LanDiscoveryAgentStatus {
   final int peerCount;
   final String coordinatorName;
   final String lastError;
+  final List<String> knownPeers;
 
   const LanDiscoveryAgentStatus({
     required this.enabled,
@@ -21,6 +22,7 @@ class LanDiscoveryAgentStatus {
     required this.peerCount,
     required this.coordinatorName,
     required this.lastError,
+    this.knownPeers = const [],
   });
 
   factory LanDiscoveryAgentStatus.fromMap(Map<String, dynamic> value) {
@@ -34,6 +36,9 @@ class LanDiscoveryAgentStatus {
       peerCount: (value['peerCount'] as num?)?.toInt() ?? 0,
       coordinatorName: value['coordinatorName'] as String? ?? '',
       lastError: value['lastError'] as String? ?? '',
+      knownPeers: (value['knownPeers'] as List<dynamic>? ?? const [])
+          .whereType<String>()
+          .toList(growable: false),
     );
   }
 }
@@ -54,6 +59,15 @@ class LanDiscoveryAgent {
     final value = await _channel.invokeMapMethod<String, dynamic>(
           'start',
           {'name': name, 'allowedSubnets': allowedSubnets},
+        ) ??
+        {};
+    return LanDiscoveryAgentStatus.fromMap(value);
+  }
+
+  Future<LanDiscoveryAgentStatus> addPeer(String url) async {
+    final value = await _channel.invokeMapMethod<String, dynamic>(
+          'addPeer',
+          {'url': url},
         ) ??
         {};
     return LanDiscoveryAgentStatus.fromMap(value);
